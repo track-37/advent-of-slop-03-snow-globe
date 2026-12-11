@@ -34,8 +34,9 @@ import { add, identity, lookAt, perspective, trs, type Mat4, type Vec3 } from '.
 import { buildCaveMesh, generateCaves, type CaveSystem } from './caves';
 import { GlobeScene } from './globe';
 import { PlayerController } from './player';
+import { BoulderField, setBoulderField } from './rocks';
 import { computeSky, DAY_SECONDS, SkyDome, Starfield, type SkyState } from './sky';
-import { Terrain, DISH_RADIUS, GLOBE_RADIUS, rockMaskAt, spawnPoint } from './terrain';
+import { Terrain, DISH_RADIUS, GLOBE_RADIUS, MASSIFS, rockMaskAt, spawnPoint } from './terrain';
 import { initTouchControls, isTouchDevice, type TouchControls } from './touch';
 import { initUi, type Mode, type Ui } from './ui';
 import { Worm, type WormInfo, type WormReason } from './worm';
@@ -113,6 +114,14 @@ export interface ArrakisDebugHandle {
   rockMask(x: number, z: number): number;
   /** Round 7c: shaded vertex colour at (x, z) — headless strata probes. */
   colorAt(x: number, z: number): [number, number, number];
+  /** Round 7c: nearest boulder within `rad` m — headless push-out tests. */
+  boulder(x: number, z: number, rad: number): { x: number; z: number; r: number; d: number } | null;
+  /** Round 7c: massif centres/radii/heights — headless profile traverses. */
+  massifs(): { x: number; z: number; r: number; h: number }[];
+  /** Round 7c: boulder mesh draws this frame — headless render checks. */
+  boulderDraws(): number;
+  /** Round 7c: first boulder mesh verts — headless render checks. */
+  boulderPos0(): number[];
   /** Round 8: sandstorm snapshot (state, azimuth, intensity, reseeds). */
   storm(): StormInfo;
   /** Round 8: summon the storm headlessly. */
@@ -135,6 +144,9 @@ class App {
   private readonly caves: CaveSystem;
   private readonly caveMesh: Mesh;
   private readonly caveProgram: Program;
+  /** Round 7c: the boulder/talus scatter (solid stone; the walker pushes out). */
+  private readonly boulders: BoulderField;
+  private readonly bouldersMesh: Mesh;
   /** Round 4: the first-person walker (inside mode only). */
   private readonly player: PlayerController;
   /** Round 5: mobile twin-stick layer (inert stub on desktop). */
@@ -157,6 +169,8 @@ class App {
   private readonly stormWall: Mesh;
   /** Chunk vertices are already in world space: identity model matrix. */
   private readonly terrainModel: Mat4 = identity();
+  /** Round 7c: boulder mesh draws this frame (debug handle readout). */
+  private boulderDraws = 0;
 
   private mode: Mode = 'globe';
   private fading = false;
@@ -252,6 +266,10 @@ class App {
     this.terrain.composeShading();
     this.terrain.mesh(gl);
     this.caveMesh = buildCaveMesh(gl, this.caves);
+    // Round 7c: angular boulders on the talus, benches and sand margins.
+    this.boulders = new BoulderField(this.terrain, this.caves.entrances);
+    this.bouldersMesh = this.boulders.mesh(gl);
+    setBoulderField(this.boulders);
     // Round 4: the walker reads the finished terrain + cave queries. Round 7
     // wires the reckless hook to the worm (silent stub until now, by design).
     this.player = new PlayerController(this.terrain, this.caves, () => this.worm.summon('reckless'));
@@ -282,6 +300,7 @@ class App {
       `${this.caves.entrances.length} entrances in ${this.caves.genMs.toFixed(1)} ms`,
     );
     console.info(`[world] boot generation ${bootMs.toFixed(1)} ms`);
+    console.info(`[world] ${this.boulders.count} boulders scattered (talus, scree, margins)`);
     // Spawn → rock-boundary distance along the spawn row (PLAN §3: 150-250 m).
     {
       const [sx, sz] = spawnPoint();
@@ -356,6 +375,10 @@ class App {
       summonWorm: (reason: WormReason): void => self.worm.summon(reason),
       rockMask: (x: number, z: number): number => rockMaskAt(x, z),
       colorAt: (x: number, z: number): [number, number, number] => this.terrain.colorAt(x, z),
+      boulder: (x: number, z: number, rad: number) => this.boulders.nearest(x, z, rad),
+      massifs: () => MASSIFS.map((m) => ({ x: m.x, z: m.z, r: m.r, h: m.h })),
+      boulderDraws: () => this.boulderDraws,
+      boulderPos0: () => this.boulders.debugPos(),
       storm: (): StormInfo => ({
         state: self.storm.active ? self.storm.phase : 'idle',
         az: self.storm.az,
@@ -455,6 +478,9 @@ class App {
       this.stormSeq++;
       this.stormReseeds++;
       this.terrain.reseedDunes(20261210 + this.stormSeq * 1013);
+      // Round 7c: the boulder field is seed-independent; re-seat it on the
+      // regenerated surface so nothing floats or buries itself.
+      this.boulders.replant(this.terrain);
       if (this.mode === 'inside') {
         // Ride the new surface instead of popping: re-plant the feet at the
         // same (x, z) on the regenerated field.
@@ -624,6 +650,7 @@ class App {
       // (above) sells the roll-in from the random azimuth.
       const fogFar = s > 0.01 ? 9000 - 4800 * s : 0;
       this.drawTerrain(proj, view, eye, s > 0.01 ? 2400 : 0, fogFar);
+      this.drawBoulders(proj, view, eye, s > 0.01 ? 2400 : 0, fogFar);
       // Globe view: inflate to 8 device px — at ~3.8 km a true-scale tube is
       // sub-pixel; fatter read as a potato over the dish, and the cruise lift
       // plus the vertical undulation (worm.ts) make the 8 px rope read as a
@@ -634,6 +661,7 @@ class App {
       // Round 8: the storm closes the inside fog to ~600 m at full intensity.
       const fogFar = FOG_FAR * (1 - 0.72 * s);
       this.drawTerrain(proj, view, eye, FOG_NEAR, fogFar);
+      this.drawBoulders(proj, view, eye, FOG_NEAR, fogFar);
       // Round 7: the worm draws over the dunes with the same graded light and
       // fog; submerged parts are hidden by the terrain's depth write.
       this.worm.draw(proj, view, eye, sky, FOG_NEAR, fogFar, this.canvas.height, FOV, 10 * this.dpr);
@@ -722,6 +750,33 @@ class App {
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     for (const chunk of this.terrain.chunks) chunk.draw(p);
+  }
+
+  /** Round 7c: the boulder scatter with the terrain program — same graded
+   *  light and fog, world-space verts, identity model, one draw call. */
+  private drawBoulders(proj: Mat4, view: Mat4, eye: Vec3, fogNear: number, fogFar: number): void {
+    const gl = this.gl;
+    const p = this.terrainProgram;
+    p.use();
+    gl.uniformMatrix4fv(p.uniform('uProj'), false, proj);
+    gl.uniformMatrix4fv(p.uniform('uView'), false, view);
+    gl.uniformMatrix4fv(p.uniform('uModel'), false, this.terrainModel);
+    const sky = this.sky;
+    gl.uniform3f(p.uniform('uColor'), sky.lightTint[0], sky.lightTint[1], sky.lightTint[2]);
+    gl.uniform3f(p.uniform('uLightDir'), sky.lightDir[0], sky.lightDir[1], sky.lightDir[2]);
+    gl.uniform3f(p.uniform('uCamPos'), eye[0], eye[1], eye[2]);
+    gl.uniform3f(p.uniform('uFogColor'), this.fogCol[0], this.fogCol[1], this.fogCol[2]);
+    gl.uniform1f(p.uniform('uFogNear'), fogNear);
+    gl.uniform1f(p.uniform('uFogFar'), fogFar);
+    // Culling off: the boulder chunks are closed convex shells, so depth
+    // testing alone is enough and a winding slip can never hide them.
+    gl.disable(gl.CULL_FACE);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    this.bouldersMesh.draw(p);
+    this.boulderDraws++;
+    gl.enable(gl.CULL_FACE);
+    gl.cullFace(gl.BACK);
   }
 
   // --- input ------------------------------------------------------------------

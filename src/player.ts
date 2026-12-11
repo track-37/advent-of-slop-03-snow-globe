@@ -21,6 +21,7 @@
 
 import type { CaveSystem } from './caves';
 import type { Vec3 } from './gl/math';
+import { boulderPushOut } from './rocks';
 import { DISH_RADIUS, spawnPoint, type Terrain } from './terrain';
 
 /** Brisk walk (PLAN §7 decision 3): one speed, no sprint. */
@@ -116,6 +117,10 @@ export class PlayerController {
       x *= s;
       z *= s;
     }
+    // Round 7c: never land inside a boulder.
+    const [px, pz] = boulderPushOut(x, z);
+    x = px;
+    z = pz;
     const surface = this.terrain.heightAt(x, z);
     let y = surface;
     if (this.caves.inside(x, surface + FOOT_PROBE, z)) {
@@ -242,6 +247,14 @@ export class PlayerController {
       nz = z0;
       dx = 0;
       dz = 0;
+    }
+
+    // --- boulders: round 7c scatter is solid stone — radial push-out.
+    // Skipped inside a cave volume: the tubes run under boulder seats. ---
+    if (!this.caves.inside(nx, feetY + FOOT_PROBE, nz)) {
+      const [bx, bz] = boulderPushOut(nx, nz);
+      nx = bx;
+      nz = bz;
     }
 
     // --- dish clamp: stay inside the glass ---

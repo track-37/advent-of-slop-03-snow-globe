@@ -57,10 +57,12 @@ const WORLD_SEED = 20261210;
 const RIM_INSET = 4;
 /** Angle of repose for dry sand: tan(34°) ≈ 0.674. */
 const REPOSE = Math.tan((34 * Math.PI) / 180);
-/** Rock relax limit (round 7c): tan(68°) ≈ 2.475 — near-vertical cliff walls
- *  survive relaxation. The player's tan(50°) cap (src/player.ts) is what makes
- *  the walls solid; benches (≈25°) and caps (flat) stay walkable. */
-const ROCK_TAN = Math.tan((68 * Math.PI) / 180);
+/** Rock relax limit (round 7c): tan(70°) ≈ 2.75. The massif profile keeps every
+ *  bed under the limit by construction (massifAt), so diffusion never fires
+ *  inside the rock — and never floods the benches into a uniform ramp (the
+ *  round-7c bug: slope-limited diffusion equalises a whole flank to its limit
+ *  slope). The player's tan(50°) cap is what makes the risers solid. */
+const ROCK_TAN = Math.tan((70 * Math.PI) / 180);
 const RELAX_PASSES = 36;
 
 /**
@@ -82,50 +84,64 @@ const TROUGH: [number, number, number] = [0.60, 0.47, 0.30];
 const ROCK_RED: [number, number, number] = [0.44, 0.29, 0.22];
 const ROCK_PALE: [number, number, number] = [0.63, 0.53, 0.42];
 const ROCK_DARK: [number, number, number] = [0.24, 0.17, 0.14];
+/** Exported for src/rocks.ts (boulder albedo shares the cliff palette). */
+export { ROCK_RED as ROCK_FACE_RED, ROCK_PALE as ROCK_FACE_PALE };
 
-/** One seeded mesa/butte: centre, footprint radius, cap height. */
+/** One seeded mesa/butte: centre, footprint radius, cap height, and the
+ *  per-massif bed run fractions (see massifAt). */
 interface Massif {
   x: number;
   z: number;
   r: number;
   h: number;
   seed: number;
+  /** Radial run fractions (of 0.7·r) of one bench / one riser / the skirt. */
+  benchRun: number;
+  riserRun: number;
+  skirtRun: number;
+  /** Radial fraction where the cap-rock tabletop ends. */
+  capT: number;
 }
 
 /**
  * Four massifs scattered inside the rock mask (round 7c). Seeded, not hand
  * placed: the same mulberry32 draw order on WORLD_SEED every boot, so the
  * storm reseed replays them identically. Rejection sampling keeps them apart
- * (0.75·(r+r)) and inside the dish with an apron margin.
+ * (0.75·(r+r)) and inside the dish with an apron margin. The height-to-radius
+ * ratio is capped at 0.85 so the stepped profile's runs stay under the relax
+ * limit — a tall thin massif would need steeper-than-limit flanks, and
+ * diffusion would flood its benches.
  */
-const MASSIFS: readonly Massif[] = (() => {
+/** Exported for src/rocks.ts, which scatters talus boulders at their feet. */
+export const MASSIFS: readonly Massif[] = (() => {
   const rand = mulberry32(WORLD_SEED + 131);
   const out: Massif[] = [];
   for (let guard = 0; out.length < 4 && guard < 96; guard++) {
     const x = 170 + rand() * 250;
     const z = -300 + rand() * 600;
-    const r = 110 + rand() * 90;
+    const h = 90 + rand() * 100;
+    let r = 110 + rand() * 90;
+    r = Math.max(r, h / 0.85);
     if (Math.hypot(x, z) + r > DISH_RADIUS - 30) continue;
     if (out.some((m) => Math.hypot(m.x - x, m.z - z) < (m.r + r) * 0.75)) continue;
-    out.push({ x, z, r, h: 90 + rand() * 100, seed: WORLD_SEED + 211 + out.length * 37 });
+    const k = 0.7 * r;
+    const benchRun = (0.02 * h) / 0.3 / k;
+    const riserRun = (0.16 * h) / 2.4 / k;
+    const skirtRun = (0.28 * h) / 1.9 / k;
+    out.push({
+      x,
+      z,
+      r,
+      h,
+      seed: WORLD_SEED + 211 + out.length * 37,
+      benchRun,
+      riserRun,
+      skirtRun,
+      capT: Math.max(0.12, 1 - (4 * (benchRun + riserRun) + skirtRun)),
+    });
   }
   return out;
 })();
-
-/**
- * Stepped radial bed profile: flat cap-rock top, then alternating shallow
- * benches (soft beds) and near-vertical risers (hard beds) — the differential
- * erosion that gives Wadi Rum's banded cliffs — then a skirt to the plain.
- * [run, drop] fractions of (footprint radius, cap height); runs sum to ~0.70
- * so the foot lands at t = 1 and the talus apron takes over beyond.
- */
-const BEDS: readonly (readonly [number, number])[] = [
-  [0.07, 0.025], [0.025, 0.155],
-  [0.07, 0.025], [0.025, 0.155],
-  [0.07, 0.025], [0.025, 0.155],
-  [0.07, 0.03], [0.22, 0.43],
-];
-const BED_RUN_SUM = BEDS.reduce((s, b) => s + b[0], 0);
 
 /**
  * Massif relief at one sample: stepped mesa + talus apron + cap spires, or 0
@@ -151,22 +167,40 @@ const massifAt = (x: number, z: number): number => {
     const t = (rr / (m.r * 0.7)) * (1 + 0.07 * (2 * valueNoise2(x / 85, z / 85, m.seed + 5) - 1));
     if (t >= 1.2) continue;
     let h = m.h;
-    if (t < 1 - BED_RUN_SUM) {
+    if (t < m.capT) {
       // Spires on the top: ridged detail, faded out toward the rim.
-      const capT = smooth(clamp01((0.52 - t) / 0.16));
+      const capT = smooth(clamp01((m.capT + 0.16 - t) / 0.16));
       if (capT > 0) h += 0.06 * m.h * capT * ridged2(x / 80, z / 80, 2, m.seed + 3);
     } else {
-      let acc = 1 - BED_RUN_SUM;
+      // Stepped radial profile: cap-rock top, then four bench/riser bed pairs
+      // (soft beds ≈17°, hard beds ≈67°) and the skirt (≈62°). The runs are
+      // per-massif fractions sized so every bed stays under the relax limit by
+      // construction — slope-limited diffusion never floods these steps.
+      let acc = m.capT;
       let drop = 0;
-      for (const [run, d] of BEDS) {
-        acc += run;
+      for (let k = 0; k < 4; k++) {
+        acc += m.benchRun;
         if (t <= acc) {
-          h *= 1 - drop - d * ((t - (acc - run)) / run);
+          h *= 1 - drop - 0.02 * ((t - (acc - m.benchRun)) / m.benchRun);
+          h = h < 0 ? 0 : h;
           break;
         }
-        drop += d;
+        drop += 0.02;
+        acc += m.riserRun;
+        if (t <= acc) {
+          h *= 1 - drop - 0.16 * ((t - (acc - m.riserRun)) / m.riserRun);
+          h = h < 0 ? 0 : h;
+          break;
+        }
+        drop += 0.16;
       }
-      if (drop >= 1) h = 0;
+      acc += m.skirtRun;
+      if (t <= acc) {
+        h *= 1 - drop - 0.28 * ((t - (acc - m.skirtRun)) / m.skirtRun);
+        h = h < 0 ? 0 : h;
+      } else {
+        h = 0;
+      }
     }
     // Wadi chutes: blend the profile toward a straight ramp at ≤ tan(41°)
     // along two seeded azimuths, so every massif has a walkable way up and
@@ -182,7 +216,7 @@ const massifAt = (x: number, z: number): number => {
       chan = Math.max(chan, smooth(clamp01(1 - Math.abs(da) / w)));
     }
     if (chan > 0) {
-      const rrTop = (1 - BED_RUN_SUM) * 0.7 * m.r;
+      const rrTop = m.capT * 0.7 * m.r;
       const rrBot = rrTop + Math.max(1.05 * 0.7 * m.r, 1.15 * m.h);
       const chute = m.h * clamp01((rrBot - rr) / (rrBot - rrTop));
       h += chan * (chute - h);
