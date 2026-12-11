@@ -215,6 +215,9 @@ export class Terrain {
   private mask = new Float32Array(GRID_N * GRID_N);
   private relief = new Float32Array(0);
   private depressions: readonly Entrance[] = [];
+  private entrances: readonly Entrance[] = [];
+  /** Per-chunk vertex arrays, kept so updateMesh can refill them in place. */
+  private readonly chunkArrays: { pos: Float32Array; nor: Float32Array; col: Float32Array }[] = [];
 
   constructor() {
     const t0 = performance.now();
@@ -226,9 +229,15 @@ export class Terrain {
 
   // --- generation -----------------------------------------------------------
 
-  /** Dune + rock relief only (bowl added later), metres, one value per sample. */
-  private synthesize(): Float32Array {
-    const rand = mulberry32(WORLD_SEED);
+  /**
+   * Dune + rock relief only (bowl added later), metres, one value per sample.
+   * `sandSeed` drives the SAND side only (wind frame, spacing, warp and the
+   * sand noise seeds); the rock ridge field, the massif envelope and the
+   * sand→rock mask stay on WORLD_SEED, so round 8's storm can reseed the dunes
+   * without moving the hills, the caves or the entrance ramps.
+   */
+  private synthesize(sandSeed: number = WORLD_SEED): Float32Array {
+    const rand = mulberry32(sandSeed);
     const yaw = rand() * Math.PI;                 // wind direction ψ
     const spacing = 95 + rand() * 40;             // 95-135 m
     const yaw2 = yaw + (0.8 + rand() * 0.7) * (rand() < 0.5 ? -1 : 1);
@@ -261,16 +270,16 @@ export class Terrain {
         const across = -x * sinY + z * cosY;
         // Domain warp sampled through the wind coordinates: bends crest lines
         // into sinuous sweeps instead of straight bands.
-        const warp = fbm2(across / 240, along / 240, 3, WORLD_SEED + 11);
+        const warp = fbm2(across / 240, along / 240, 3, sandSeed + 11);
         const phase = (along + warpAmp * warp) / spacing;
         const t = phase - Math.floor(phase);
         // Low-frequency sheet modulation: sand flats in patches.
-        const sheet = 0.25 + 0.75 * clamp01(0.5 + 0.5 * fbm2(x / 430, z / 430, 3, WORLD_SEED + 29));
+        const sheet = 0.25 + 0.75 * clamp01(0.5 + 0.5 * fbm2(x / 430, z / 430, 3, sandSeed + 29));
         let sand = duneProfile(t) * amp * sheet;
         // Second, lower set at a different angle for cross-hatch.
         const along2 = x * cos2 + z * sin2;
         const across2 = -x * sin2 + z * cos2;
-        const warp2 = fbm2(across2 / 300, along2 / 300, 2, WORLD_SEED + 47);
+        const warp2 = fbm2(across2 / 300, along2 / 300, 2, sandSeed + 47);
         const t2 = (along2 + warpAmp * 0.6 * warp2) / spacing2;
         sand += duneProfile(t2 - Math.floor(t2)) * amp2 * (0.4 + 0.6 * sheet);
 
@@ -456,6 +465,10 @@ export class Terrain {
    * Run between carveDepressions and composeShading.
    */
   entranceRamps(entrances: readonly Entrance[]): void {
+    // Stored so reseedDunes (round 8) can re-cut the same corridors on the
+    // regenerated field — the rock side never changes, so they come out
+    // identical, but the pipeline order has to be replayed exactly.
+    this.entrances = entrances;
     for (const e of entrances) {
       const reach = e.rampL + 4;
       const i0 = Math.max(0, Math.floor((e.x - reach - GRID_MIN) / STEP));
@@ -551,52 +564,87 @@ export class Terrain {
 
   // --- meshing ---------------------------------------------------------------
 
+  /** Fill one chunk's vertex arrays from the current (post-reseed) field. */
+  private fillChunk(ci: number, cj: number, pos: Float32Array, nor: Float32Array, col: Float32Array): void {
+    const V = CHUNK_CELLS + 1;
+    const i0 = ci * CHUNK_CELLS;
+    const j0 = cj * CHUNK_CELLS;
+    for (let jj = 0; jj < V; jj++) {
+      const j = j0 + jj;
+      for (let ii = 0; ii < V; ii++) {
+        const i = i0 + ii;
+        const src = j * GRID_N + i;
+        const dst = (jj * V + ii) * 3;
+        const [px, pz] = clampToDish(GRID_MIN + i * STEP, GRID_MIN + j * STEP);
+        pos[dst] = px;
+        pos[dst + 1] = at(this.height, src);
+        pos[dst + 2] = pz;
+        nor[dst] = at(this.normals, src * 3);
+        nor[dst + 1] = at(this.normals, src * 3 + 1);
+        nor[dst + 2] = at(this.normals, src * 3 + 2);
+        col[dst] = at(this.colors, src * 3);
+        col[dst + 1] = at(this.colors, src * 3 + 1);
+        col[dst + 2] = at(this.colors, src * 3 + 2);
+      }
+    }
+  }
+
   /** 4×4 chunks of 92×92 cells; 93×93 verts each, Uint16 indices. */
   mesh(gl: GL): void {
     const V = CHUNK_CELLS + 1;
-    const pos = new Float32Array(V * V * 3);
-    const nor = new Float32Array(V * V * 3);
-    const col = new Float32Array(V * V * 3);
     const index = new Uint16Array(CHUNK_CELLS * CHUNK_CELLS * 6);
+    let k = 0;
+    for (let jj = 0; jj < CHUNK_CELLS; jj++) {
+      for (let ii = 0; ii < CHUNK_CELLS; ii++) {
+        const a = jj * V + ii;
+        const b = a + 1;
+        const c = a + V;
+        const d = c + 1;
+        // Rows run +x, columns +z: outward (up) CCW is (a,c,b)/(b,c,d).
+        index[k] = a; index[k + 1] = c; index[k + 2] = b;
+        index[k + 3] = b; index[k + 4] = c; index[k + 5] = d;
+        k += 6;
+      }
+    }
     for (let cj = 0; cj < CHUNKS; cj++) {
       for (let ci = 0; ci < CHUNKS; ci++) {
-        const i0 = ci * CHUNK_CELLS;
-        const j0 = cj * CHUNK_CELLS;
-        let k = 0;
-        for (let jj = 0; jj < V; jj++) {
-          const j = j0 + jj;
-          for (let ii = 0; ii < V; ii++) {
-            const i = i0 + ii;
-            const src = j * GRID_N + i;
-            const dst = (jj * V + ii) * 3;
-            const [px, pz] = clampToDish(GRID_MIN + i * STEP, GRID_MIN + j * STEP);
-            pos[dst] = px;
-            pos[dst + 1] = at(this.height, src);
-            pos[dst + 2] = pz;
-            nor[dst] = at(this.normals, src * 3);
-            nor[dst + 1] = at(this.normals, src * 3 + 1);
-            nor[dst + 2] = at(this.normals, src * 3 + 2);
-            col[dst] = at(this.colors, src * 3);
-            col[dst + 1] = at(this.colors, src * 3 + 1);
-            col[dst + 2] = at(this.colors, src * 3 + 2);
-          }
-        }
-        k = 0;
-        for (let jj = 0; jj < CHUNK_CELLS; jj++) {
-          for (let ii = 0; ii < CHUNK_CELLS; ii++) {
-            const a = jj * V + ii;
-            const b = a + 1;
-            const c = a + V;
-            const d = c + 1;
-            // Rows run +x, columns +z: outward (up) CCW is (a,c,b)/(b,c,d).
-            index[k] = a; index[k + 1] = c; index[k + 2] = b;
-            index[k + 3] = b; index[k + 4] = c; index[k + 5] = d;
-            k += 6;
-          }
-        }
+        const pos = new Float32Array(V * V * 3);
+        const nor = new Float32Array(V * V * 3);
+        const col = new Float32Array(V * V * 3);
+        this.fillChunk(ci, cj, pos, nor, col);
+        this.chunkArrays.push({ pos, nor, col });
         this.chunks.push(new Mesh(gl, MESH_ATTRS, { aPos: pos, aNormal: nor, aColor: col }, index));
       }
     }
+  }
+
+  /** Re-upload every chunk's vertex buffers from the current field (round 8
+   *  reseed: the morph costs 16 buffer uploads, not 16 fresh meshes). */
+  updateMesh(): void {
+    for (let i = 0; i < this.chunks.length; i++) {
+      const arr = this.chunkArrays[i];
+      const chunk = this.chunks[i];
+      if (arr === undefined || chunk === undefined) continue;
+      chunk.update({ aPos: arr.pos, aNormal: arr.nor, aColor: arr.col });
+    }
+  }
+
+  /**
+   * Round 8 — the storm's reseed: regenerate the SAND field under a new seed
+   * (rock ridge field, mask, caves and ramps all stay put) and replay the
+   * post-synthesis pipeline in the exact boot order (relax → bowl → carve →
+   * ramps → shading → buffers). One-shot, hidden under the storm wall.
+   */
+  reseedDunes(sandSeed: number): void {
+    const relief = this.synthesize(sandSeed);
+    this.relax(relief);
+    this.composeHeights(relief);
+    this.carveDepressions(this.depressions);
+    this.entranceRamps(this.entrances);
+    this.composeShading();
+    this.updateMesh();
+    this.stats.maxRelief = this.maxRelief;
+    this.stats.maxSlope = this.maxSlope;
   }
 
   // --- queries ---------------------------------------------------------------

@@ -20,12 +20,16 @@
  * snake-follow spline with speed-derived undulation; reckless walking summons
  * a chase (swallow = death → fade → respawn at spawn), a glass tap summons a
  * spectacle; on the rocks the worm can only loom (PLAN §7 decisions 4/5).
+ * Round 8: the sandstorm — a glass tap is now a 50/50 coin between the worm
+ * and a storm that rolls in from a random azimuth, reseeds the dune field at
+ * its peak (`terrain.reseedDunes`, rock side untouched) and clears; the
+ * atmosphere grades to dust while it blows (PLAN §5 item 8).
  */
 
 import './style.css';
-import { createGL, Program, type GL, type Mesh } from './gl/renderer';
+import { createGL, Mesh, Program, type GL, type MeshAttrib } from './gl/renderer';
 import { createCaveProgram, createGlassProgram, createSurfaceProgram, createTerrainProgram } from './gl/materials';
-import { add, identity, lookAt, perspective, type Mat4, type Vec3 } from './gl/math';
+import { add, identity, lookAt, perspective, trs, type Mat4, type Vec3 } from './gl/math';
 import { buildCaveMesh, generateCaves, type CaveSystem } from './caves';
 import { GlobeScene } from './globe';
 import { PlayerController } from './player';
@@ -50,6 +54,24 @@ const START_PITCH = 0.55;
 /** Inside-view fog: dunes fade into the glass-sky haze at ~2.2 km. */
 const FOG_NEAR = 250;
 const FOG_FAR = 2200;
+/** Round 8: the sandstorm timeline — roll-in, peak (the reseed happens at the
+ *  roll→peak boundary, hidden under the wall), then clearing. */
+const STORM_ROLL = 10;
+const STORM_PEAK = 7;
+const STORM_CLEAR = 8;
+/** Suspended sand: what the haze mixes toward while the storm blows. */
+const DUST: Vec3 = [0.78, 0.63, 0.42];
+
+/** Round 8: sandstorm snapshot for the debug handle. */
+interface StormInfo {
+  state: 'idle' | 'roll' | 'peak' | 'clear';
+  /** Roll-in azimuth in radians (the direction the front comes from). */
+  az: number;
+  /** 0..1 atmosphere intensity, graded from the state machine. */
+  intensity: number;
+  /** Reseeds performed so far (one per storm). */
+  reseeds: number;
+}
 
 /**
  * Debug handle for headless tests and later rounds (house-approved, kept):
@@ -84,6 +106,12 @@ export interface ArrakisDebugHandle {
   summonWorm(reason: WormReason): void;
   /** Round 7: rock-zone mask at (x, z) — headless rock-safety tests. */
   rockMask(x: number, z: number): number;
+  /** Round 8: sandstorm snapshot (state, azimuth, intensity, reseeds). */
+  storm(): StormInfo;
+  /** Round 8: summon the storm headlessly. */
+  summonStorm(): void;
+  /** Round 8: run the exact 50/50 glass-tap handler headlessly. */
+  glassTap(): void;
 }
 
 class App {
@@ -106,6 +134,20 @@ class App {
   private readonly touch: TouchControls;
   /** Round 7: the sandworm (summoned by reckless walking or a glass tap). */
   private readonly worm: Worm;
+  /** Round 8: the sandstorm state machine (idle between summons). */
+  private storm = { active: false, t: 0, az: 0, phase: 'roll' as 'roll' | 'peak' | 'clear' };
+  private stormSeq = 0;
+  private stormReseeds = 0;
+  /** This frame's storm intensity (0..1) — graded in render(), read by the
+   *  fog/wall/overlay and reported through the debug handle. */
+  private stormF = 0;
+  /** This frame's fog colour (horizon mixed toward dust by storm intensity). */
+  private fogCol: Vec3 = [0.8, 0.7, 0.5];
+  /** Round 8: the directional haze overlay (globe view sells the roll-in). */
+  private readonly hazeEl: HTMLDivElement;
+  /** Round 8: the dust wall — one unit quad; the model matrix carries the
+   *  1300×460 m size, the azimuth and the front position (inside view). */
+  private readonly stormWall: Mesh;
   /** Chunk vertices are already in world space: identity model matrix. */
   private readonly terrainModel: Mat4 = identity();
 
@@ -159,6 +201,30 @@ class App {
     this.stars = new Starfield(gl);
     this.skyDome = new SkyDome(gl);
     this.globe = new GlobeScene(gl, this.surface, glass, GLOBE_RADIUS);
+
+    // Round 8: the haze overlay div — a directional dust gradient whose angle
+    // is the storm azimuth and whose opacity is the storm intensity (the globe
+    // view sells the roll-in without anything poking through the glass).
+    const haze = document.createElement('div');
+    haze.id = 'stormHaze';
+    app.append(haze);
+    this.hazeEl = haze;
+    // Round 8: the dust wall — one unit quad (x ∈ [-0.5, 0.5], y ∈ [0, 1]);
+    // the model matrix scales it to 1300×460 m, swings it by the azimuth and
+    // slides it along the roll direction (inside view only).
+    const wallAttrs: MeshAttrib[] = [
+      { name: 'aPos', size: 3 },
+      { name: 'aNormal', size: 3 },
+      { name: 'aColor', size: 3 },
+    ];
+    this.stormWall = new Mesh(gl, wallAttrs, {
+      aPos: new Float32Array([-0.5, 0, 0, 0.5, 0, 0, -0.5, 1, 0, 0.5, 1, 0]),
+      aNormal: new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]),
+      aColor: new Float32Array([
+        0.6, 0.48, 0.32, 0.6, 0.48, 0.32,
+        0.82, 0.68, 0.47, 0.82, 0.68, 0.47,
+      ]),
+    }, new Uint16Array([0, 2, 1, 1, 2, 3]));
 
     // World generation order (round 3): terrain heights → cave system against
     // the finished surface → carve the entrance depressions → normals/colours
@@ -273,6 +339,14 @@ class App {
       worm: (): WormInfo => self.worm.info(),
       summonWorm: (reason: WormReason): void => self.worm.summon(reason),
       rockMask: (x: number, z: number): number => rockMaskAt(x, z),
+      storm: (): StormInfo => ({
+        state: self.storm.active ? self.storm.phase : 'idle',
+        az: self.storm.az,
+        intensity: self.stormF,
+        reseeds: self.stormReseeds,
+      }),
+      summonStorm: (): void => self.summonStorm(),
+      glassTap: (): void => self.glassTap(),
     };
     (window as unknown as { arrakis?: ArrakisDebugHandle }).arrakis = handle;
 
@@ -344,6 +418,75 @@ class App {
     // Round 7: the worm simulates in both modes (a tap-summoned spectacle runs
     // while the visitor watches through the glass).
     this.worm.update(dt);
+    // Round 8: the storm state machine runs in both modes too.
+    this.stepStorm(dt);
+  }
+
+  // --- round 8: the sandstorm ----------------------------------------------
+
+  private stepStorm(dt: number): void {
+    const st = this.storm;
+    if (!st.active) return;
+    st.t += dt;
+    if (st.phase === 'roll') {
+      if (st.t < STORM_ROLL) return;
+      st.phase = 'peak';
+      st.t = 0;
+      // The reseed happens at the roll→peak boundary, under the wall: by the
+      // time the haze thins, the dunes are already somewhere new. The rock
+      // side (hills, caves, ramps) is seed-independent and stays put.
+      this.stormSeq++;
+      this.stormReseeds++;
+      this.terrain.reseedDunes(20261210 + this.stormSeq * 1013);
+      if (this.mode === 'inside') {
+        // Ride the new surface instead of popping: re-plant the feet at the
+        // same (x, z) on the regenerated field.
+        const p = this.player.pos;
+        this.player.teleport(p[0], p[2]);
+      }
+      this.ui.toast('The storm settles — the dunes are already shifting.');
+    } else if (st.phase === 'peak') {
+      if (st.t >= STORM_PEAK) {
+        st.phase = 'clear';
+        st.t = 0;
+      }
+    } else if (st.t >= STORM_CLEAR) {
+      st.active = false;
+    }
+  }
+
+  /** 0..1 atmosphere intensity for this frame's storm phase. */
+  private stormIntensity(): number {
+    const st = this.storm;
+    if (!st.active) return 0;
+    const ease = (t: number, d: number): number => {
+      const u = Math.min(1, t / d);
+      return u * u * (3 - 2 * u);
+    };
+    if (st.phase === 'roll') return ease(st.t, STORM_ROLL);
+    if (st.phase === 'peak') return 1;
+    return 1 - ease(st.t, STORM_CLEAR);
+  }
+
+  /** Where the dust front sits along the roll direction (metres). */
+  private stormFront(): number {
+    const st = this.storm;
+    if (st.phase === 'roll') return -800 + 700 * (st.t / STORM_ROLL);
+    if (st.phase === 'peak') return -100 + 400 * (st.t / STORM_PEAK);
+    return 300 + 600 * (st.t / STORM_CLEAR);
+  }
+
+  /** Round 8: the storm — rolls in from a random azimuth. */
+  private summonStorm(): void {
+    if (this.storm.active) return;
+    this.storm = { active: true, t: 0, az: Math.random() * Math.PI * 2, phase: 'roll' };
+    this.ui.toast('A sandstorm rolls in from the horizon.');
+  }
+
+  /** Round 8: the 50/50 glass tap — worm spectacle or sandstorm. */
+  private glassTap(): void {
+    if (Math.random() < 0.5) this.worm.summon('tap');
+    else this.summonStorm();
   }
 
   // --- cameras --------------------------------------------------------------
@@ -396,7 +539,23 @@ class App {
     // sky and the globe view's backdrop matches the interior time.
     this.sky = computeSky(this.dayPhase);
     const sky = this.sky;
-    gl.clearColor(sky.horizon[0], sky.horizon[1], sky.horizon[2], 1);
+    // Round 8: the storm grades the whole atmosphere — clear colour, fog and
+    // the haze overlay all mix toward suspended dust with the intensity.
+    this.stormF = this.stormIntensity();
+    const s = this.stormF;
+    const horizon: Vec3 = [
+      sky.horizon[0] + (DUST[0] - sky.horizon[0]) * 0.85 * s,
+      sky.horizon[1] + (DUST[1] - sky.horizon[1]) * 0.85 * s,
+      sky.horizon[2] + (DUST[2] - sky.horizon[2]) * 0.85 * s,
+    ];
+    this.fogCol = horizon;
+    this.hazeEl.style.opacity = s.toFixed(3);
+    if (s > 0.01) {
+      const deg = Math.round((this.storm.az * 180) / Math.PI + 90);
+      this.hazeEl.style.background =
+        `linear-gradient(${deg}deg, rgba(206,168,116,0.92), rgba(206,168,116,0.5) 42%, rgba(206,168,116,0) 78%)`;
+    }
+    gl.clearColor(horizon[0], horizon[1], horizon[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
 
@@ -418,26 +577,59 @@ class App {
     }
 
     if (this.mode === 'globe') {
-      // Dunes opaque first (fog off outside), then the worm (seen through the
-      // glass), then pedestal + glass two-pass. The worm's drawn radius is
-      // min-pixel-inflated at this ~3.8 km camera distance (see worm.ts).
-      this.drawTerrain(proj, view, eye, 0, 0);
+      // Dunes opaque first, then the worm (seen through the glass), then
+      // pedestal + glass two-pass. The worm's drawn radius is min-pixel-
+      // inflated at this ~3.8 km camera distance (see worm.ts). Round 8: a
+      // storm closes the fog in on the dish; the directional haze overlay
+      // (above) sells the roll-in from the random azimuth.
+      const fogFar = s > 0.01 ? 9000 - 4800 * s : 0;
+      this.drawTerrain(proj, view, eye, s > 0.01 ? 2400 : 0, fogFar);
       // Globe view: inflate to 8 device px — at ~3.8 km a true-scale tube is
       // sub-pixel; fatter read as a potato over the dish, and the cruise lift
       // plus the vertical undulation (worm.ts) make the 8 px rope read as a
       // snake silhouetted against the sky band.
-      this.worm.draw(proj, view, eye, sky, 0, 0, this.canvas.height, FOV, 8 * this.dpr);
+      this.worm.draw(proj, view, eye, sky, s > 0.01 ? 2400 : 0, fogFar, this.canvas.height, FOV, 8 * this.dpr);
       this.globe.draw(proj, view, eye, sky.lightDir, sky.lightTint);
     } else {
-      this.drawTerrain(proj, view, eye, FOG_NEAR, FOG_FAR);
+      // Round 8: the storm closes the inside fog to ~600 m at full intensity.
+      const fogFar = FOG_FAR * (1 - 0.72 * s);
+      this.drawTerrain(proj, view, eye, FOG_NEAR, fogFar);
       // Round 7: the worm draws over the dunes with the same graded light and
       // fog; submerged parts are hidden by the terrain's depth write.
-      this.worm.draw(proj, view, eye, sky, FOG_NEAR, FOG_FAR, this.canvas.height, FOV, 10 * this.dpr);
+      this.worm.draw(proj, view, eye, sky, FOG_NEAR, fogFar, this.canvas.height, FOV, 10 * this.dpr);
+      // Round 8: the dust wall sweeps past the walker (inside view only).
+      this.drawStormWall(proj, view, eye, FOG_NEAR, fogFar);
       // Cave interiors are drawn only when the eye could actually see them
       // (round-3 spec: "drawn only when relevant"); buried rock hides them
       // from the globe view anyway, so they are skipped there entirely.
       if (this.caves.relevant(eye)) this.drawCaves(proj, view);
     }
+  }
+
+  /** Round 8: the opaque sand-dust wall, swept along the roll azimuth. */
+  private drawStormWall(proj: Mat4, view: Mat4, eye: Vec3, fogNear: number, fogFar: number): void {
+    if (this.stormF <= 0.02) return;
+    const gl = this.gl;
+    const p = this.terrainProgram;
+    p.use();
+    const st = this.storm;
+    const front = this.stormFront();
+    const model = trs(Math.sin(st.az) * front, -620, Math.cos(st.az) * front, st.az, 1300, 460, 1);
+    gl.uniformMatrix4fv(p.uniform('uProj'), false, proj);
+    gl.uniformMatrix4fv(p.uniform('uView'), false, view);
+    gl.uniformMatrix4fv(p.uniform('uModel'), false, model);
+    const sky = this.sky;
+    gl.uniform3f(p.uniform('uColor'), sky.lightTint[0], sky.lightTint[1], sky.lightTint[2]);
+    gl.uniform3f(p.uniform('uLightDir'), sky.lightDir[0], sky.lightDir[1], sky.lightDir[2]);
+    gl.uniform3f(p.uniform('uCamPos'), eye[0], eye[1], eye[2]);
+    gl.uniform3f(p.uniform('uFogColor'), this.fogCol[0], this.fogCol[1], this.fogCol[2]);
+    gl.uniform1f(p.uniform('uFogNear'), fogNear);
+    gl.uniform1f(p.uniform('uFogFar'), fogFar);
+    gl.disable(gl.CULL_FACE);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    this.stormWall.draw(p);
+    gl.enable(gl.CULL_FACE);
   }
 
   /** The cave system mesh (inward-facing tubes + chambers) with the dim
@@ -481,7 +673,8 @@ class App {
     gl.uniform3f(p.uniform('uColor'), sky.lightTint[0], sky.lightTint[1], sky.lightTint[2]);
     gl.uniform3f(p.uniform('uLightDir'), sky.lightDir[0], sky.lightDir[1], sky.lightDir[2]);
     gl.uniform3f(p.uniform('uCamPos'), eye[0], eye[1], eye[2]);
-    gl.uniform3f(p.uniform('uFogColor'), sky.horizon[0], sky.horizon[1], sky.horizon[2]);
+    // Round 8: the fog colour is the storm-graded horizon (dust-mixed).
+    gl.uniform3f(p.uniform('uFogColor'), this.fogCol[0], this.fogCol[1], this.fogCol[2]);
     gl.uniform1f(p.uniform('uFogNear'), fogNear);
     gl.uniform1f(p.uniform('uFogFar'), fogFar);
     gl.enable(gl.CULL_FACE);
@@ -583,15 +776,15 @@ class App {
   private onPointerUp = (e: PointerEvent): void => {
     this.dragging = false;
     // Round 7: a tap (short + short-distance, not a drag) in globe mode is a
-    // tap on the glass → the worm spectacle. Round 8 splits this 50/50 with
-    // the sandstorm; for now a tap always makes a worm.
+    // tap on the glass. Round 8: the tap is now the 50/50 coin between the
+    // worm spectacle and the sandstorm (glassTap).
     if (
       this.mode === 'globe' &&
       !this.locked &&
       Math.hypot(e.clientX - this.downX, e.clientY - this.downY) < 10 &&
       performance.now() - this.downAt < 350
     ) {
-      this.worm.summon('tap');
+      this.glassTap();
     }
     try {
       this.canvas.releasePointerCapture(e.pointerId);

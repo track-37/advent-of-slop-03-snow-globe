@@ -42,6 +42,17 @@ body {
   transition: background 0.2s, border-color 0.2s;
 }
 
+/* Round 8: the sandstorm haze — a directional dust gradient over the canvas,
+   opacity and angle driven per frame from the storm state (main.ts). Sits
+   above the canvas and below every UI card (z 30+). */
+#stormHaze {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 20;
+}
+
 #stepInside:hover,
 #backX:hover {
   background: rgba(30, 38, 54, 0.85);

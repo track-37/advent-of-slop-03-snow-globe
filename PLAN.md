@@ -373,3 +373,25 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   pointer tap → emerging → chasing → 30-60 s spectacle → submerge; zero console errors; regression
   walkthrough clean. Residual: at the default 4.75R fit a 200 m worm is ~40 px on screen — the
   spectacle reads through motion, not static frames; the inside view is the primary spectacle.
+
+- **Round 8 — the sandstorm and the 50/50 tap (2026-12-11; subagent died silently with zero
+  changes for the third time — orchestrator built the whole round).** A glass tap now runs
+  `glassTap()`: 50/50 coin between the worm spectacle and `summonStorm()`; the real pointer
+  gesture calls the same handler. Storm state machine roll(10 s) → peak(7 s) → clear(8 s):
+  the front rolls in from a random azimuth; at the roll→peak boundary `terrain.reseedDunes`
+  regenerates the SAND field under a new seed (synthesize() takes a sandSeed; the rock ridge
+  field, mask, caves and entrance ramps stay on WORLD_SEED and are seed-independent), replays
+  the post-synthesis pipeline in boot order (relax → bowl → carve → ramps → shading) and
+  re-uploads the 16 chunk buffers in place via a new `Mesh.update` (DYNAMIC_DRAW). Inside,
+  the player is re-planted at the same (x, z) so they ride the new surface. Atmosphere grades
+  with intensity s: clear/fog/horizon mix 85% toward suspended dust, inside fog closes to
+  ~600 m, globe fog closes to 2.4-4.2 km, a directional haze overlay div (z 20, under the UI)
+  carries the azimuth gradient for the globe view, and an opaque 1300×460 m dust wall (unit
+  quad + trs model matrix) sweeps past the walker in the inside view. Debug handle gains
+  `storm()`/`summonStorm()`/`glassTap()`.
+  Verified headless: phases roll→peak→clear→idle with haze opacity tracking intensity; reseed
+  proof — 8/8 dune-side probe spots moved (max 24.1 m) while rock spots and both cave
+  entrances stayed at 0.000 m delta; 6 taps split 3 worms / 3 storms; inside ride through the
+  morph kept the feet on the ground (gap 0.00 m); regression walkthrough and the round-7 worm
+  suite clean; zero console errors; screenshots inspected (globe peak = dish swallowed by
+  dust; inside = haze + wall front; clear reveals the new dune field).

@@ -137,6 +137,21 @@ export class Mesh {
     this.count = indices.length;
   }
 
+  /**
+   * Re-upload the attribute buffers in place (the index buffer never changes).
+   * Round 8 uses this for the dune reseed: the storm morphs the terrain under
+   * its wall without leaking sixteen fresh meshes.
+   */
+  update(data: Record<string, Float32Array>): void {
+    const gl = this.gl;
+    for (const { name, buffer } of this.buffers) {
+      const arr = data[name];
+      if (arr === undefined) continue;
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, arr, gl.DYNAMIC_DRAW);
+    }
+  }
+
   /** Enable + point every attribute the program actually uses; bind indices. */
   bind(program: Program): void {
     const gl = this.gl;
