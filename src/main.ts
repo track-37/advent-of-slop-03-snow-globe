@@ -497,7 +497,9 @@ class App {
           label = 'Board the thopter';
         }
       } else if (st === 'landed') {
-        label = 'Step out';
+        // Round 7d: the desktop mouse is tied up in the flight keys, so the
+        // pill names the E shortcut too.
+        label = 'Step out (E)';
       }
     }
     if (label !== this.pillLabel) {
