@@ -1,7 +1,7 @@
 # PLAN — Day 3 · Snow Globe of Arrakis
 
-> Status: **planning** — outline seeded, research pass done (§6); open questions (§7) pending user decisions;
-> this file finalizes once the answers land.
+> Status: **finalized 2026-12-10** — all open questions answered (§7); ready for round 1 on the user's go-ahead.
+> Three flagged assumptions remain (death handling, storm timing, audio) — veto any and this plan adjusts.
 > Repo: [track-37/advent-of-slop-03-snow-globe](https://github.com/track-37/advent-of-slop-03-snow-globe) ·
 > Page: https://track-37.github.io/advent-of-slop-03-snow-globe/ ·
 > Day door: https://advent-of-slop.quesma.com/day/3/ — task: *"Make a snow globe of your hometown that you can
@@ -41,16 +41,25 @@ A snow globe whose "hometown" is Arrakis (Dune):
 - [ ] README: sources + "how it was made" (model, agent, tokens from `~/.local/share/opencode/opencode.db`).
 - [ ] Push to `main` → CI watcher reports the Publish run green → submit page + repo URLs on the day's door.
 
-## 3. World model (proposal — pending decisions in §7)
+## 3. World model (finalized)
 
-- Globe radius **804.672 m** (diameter exactly 1 mile). Interior world fits inside that sphere.
-- Interior is a **dish of Arrakis** filling the lower part of the sphere: walkable terrain with dunes on one
-  half and rocky hills + cave mouths on the other; glass curves up and away at the rim, so from inside you see
-  dunes below and a glass sky above with sun/moon/stars behind it.
-- Spawn: desert side, a few hundred metres from the rock boundary, facing the hills.
-- [ ] Decide: dish size/shape, how the rim meets the glass, whether the world edge is visible or fogged out.
+- Globe radius **804.672 m** (diameter exactly 1 mile = 1609.344 m); every distance in the code is in metres.
+- **Bowl under a glass dome**: the walkable dish is ~1.1 km across (radius ≈ 550 m), centred under the sphere's
+  centre; dunes fill the desert half, rocky cliffs + cave mouths the other half; the glass curves up from the
+  sand at the rim, so from inside you see dunes below and a glass sky above with sun/moon/stars behind it.
+- **Zoning**: a low-frequency mask (fixed per seed) puts the rock zone on one side and open dunes on the other;
+  the blend band is where the spawn lives.
+- **Spawn**: always in the desert, ~150–250 m from the rock boundary, facing the hills — caves reachable on foot.
+- **Sky**: 300-second day/night cycle, **starting at noon** (phase 0.5); the clock keeps running in globe view,
+  so the glass shows the current interior time. Night brings the **procedurally generated star field** — seeded
+  random positions with varied magnitude and colour temperature, no catalogue.
+- **The world is empty by design**: no landmarks, no POIs, no vignettes — just you, the dunes, the rock
+  formations and the sky (user decision 2026-12-10). Navigation is by sun/stars and terrain memory.
+- **Storms reshape the world**: when a sandstorm finishes settling, the dune layer is reseeded and regenerated —
+  the dunes end up in **new procedurally generated positions**. Bedrock and the rock zone stay put; only sand
+  moves. If you are inside when it settles, you are re-snapped to the new surface.
 
-## 4. Architecture sketch (draft)
+## 4. Architecture (module level, finalized)
 
 One page, one world, two cameras/modes (globe view ↔ first-person), shared procedural world:
 
@@ -63,26 +72,38 @@ One page, one world, two cameras/modes (globe view ↔ first-person), shared pro
 | `src/caves.ts` | cave layout, tunnel geometry, entrances, interior lighting |
 | `src/sky.ts` | 5-min day/night: sun/moon directions, sky gradient, star field |
 | `src/player.ts` | FPS controller: WASD/mouse or joysticks, gravity, jump, terrain collision, "reckless" timer |
-| `src/worm.ts` | sandworm: body spline + animation, emergence/submersion, movement model, summon rules |
-| `src/storm.ts` | sandstorm: particles, wind force, visibility falloff |
+| `src/worm.ts` | sandworm: body spline + animation, emergence/submersion, movement model, summon rules, rock-safety looming vs sand swallow |
+| `src/storm.ts` | sandstorm: particles, wind force, visibility falloff; on settle, reseeds and regenerates the dune layer |
 | `src/globe.ts` | glass sphere rendering, tap raycast → worm/storm event |
 | `src/audio.ts` | WebAudio synthesis: wind bed, footsteps, worm rumble/roar, storm |
 | `src/ui.ts` | DOM toolbar, joysticks, X/back button, toasts |
 
-Rendering: hand-rolled WebGL (no deps), one scene, two cameras. **Decision pending:** hand-rolled WebGL vs
-three.js vs a canvas-2D raycaster — see §7.
+Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, zero runtime dependencies.
 
-## 5. Round plan (draft — refined after the questions are answered)
+## 5. Round plan (finalized)
 
-1. **Skeleton** — `index.html` rewrite, canvas boot, mode switch, placeholder globe on a starfield.
-2. **Terrain I** — noise stack + dune heightfield, meshing, flat-shaded sand; visible from outside the glass.
-3. **Terrain II** — rocky-hills region + procedural caves with entrances.
-4. **Player I** — desktop FPS: pointer lock, WASD, mouse look, jump, heightfield collision.
-5. **Player II** — mobile: twin light-grey joysticks, jump button, landscape lock, touch routing.
-6. **Sky** — exact 5-min day/night cycle; sun, moon, stars; lighting that matches.
-7. **Worm** — movement model, body animation, glass-tap summon, reckless-run summon (10 s rule), chase/escape rules.
-8. **Storm** — particle storm + wind + visibility; glass-tap summon.
-9. **Feel & polish** — audio, globe↔inside transitions, UI, `preview.png`, README, submission.
+1. **Skeleton** — rewrite `index.html` (day-3 badge, title/desc/og); canvas boot with a fixed-substep loop;
+   globe view (glass sphere on a starfield); mode-switch plumbing (globe ↔ inside) with the "step inside" button.
+2. **Terrain I — dunes** — noise stack (fBm + domain warp, billow/ridged mix), asymmetric dune profiles with
+   angle-of-repose clamping, bowl-shaped dish, chunked meshing + sand shading; seen through the glass.
+3. **Terrain II — rocks & caves** — ridged-multifractal cliff zone, seeded tunnel-graph caves with surface
+   entrances, dim interior shading; spawn placement in the desert near the boundary.
+4. **Player I — desktop** — pointer lock, WASD at 2.5 m/s, Earth gravity 9.8 m/s², ~0.5 m jump, bilinear
+   heightfield + cave collision, slope limits, substeps; ESC / top-left X returns to the globe.
+5. **Player II — mobile** — two static light-grey joysticks (move/look) with per-finger tracking and deadzone
+   remap, jump button, `touch-action: none`; landscape via orientation lock with an iOS rotate-hint fallback.
+6. **Sky** — 300 s cycle from noon; sun/moon discs and light direction; procedural star field at night;
+   day/dusk/night colour grading; clock persists across modes.
+7. **Worm** — body spline swept along an animated path, undulation frequency derived from speed; cruise 15 m/s,
+   burst 30 m/s, accel 4 m/s²; emergence/submersion; summons: glass tap (random spot, spectacle) and 10 s of
+   reckless walking (chase); **on sand: swallow = death → fade out → respawn at spawn; on the rocks: looms
+   menacingly for 10 s, then crawls back into the sand** (safe).
+8. **Storm** — picks a random entry direction, sweeps across the dish (particles, wind push, visibility loss,
+   howling); ~45 s later the sand settles: **the dune layer is reseeded and regenerated in new positions**,
+   mesh rebuilt, player re-snapped to the new surface; visible through the glass and from inside alike.
+9. **Feel & ship** — WebAudio (wind bed, footsteps, worm rumble/roar, storm), globe↔inside transitions, toasts,
+   `preview.png` (1200×630, after artwork approval), README (sources + how-it-was-made + tokens), CI green,
+   submit page + repo on the day-3 door (late entry, allowed and listed).
 
 ## 6. Research notes (2026-12-10 pass)
 
@@ -122,7 +143,8 @@ three.js vs a canvas-2D raycaster — see §7.
   (a) carve the surface mesh around the entrances and (b) use the analytic sphere/tunnel distances directly as
   collision. Deterministic from the seed, connected by construction (grow from one seed chamber, flood-fill
   validate), cheap on phones, and entrances land where a tunnel crosses the rock surface.
-- Cave shading darkens with depth-from-entrance; optional faint crystal glows as wayfinding (§6.4).
+- Cave shading darkens with depth-from-entrance. (The earlier "faint crystal glows as wayfinding" idea is cut
+  by decision #9 — the world stays empty; caves are dim but readable from depth shading alone.)
 
 ### 6.3 First-person movement
 
@@ -144,7 +166,8 @@ three.js vs a canvas-2D raycaster — see §7.
 - **Reckless-run rule:** accumulate continuous locomotion time; reset only after movement input has been ~zero
   for ≥ 1 s; crossing 10 s summons the worm. Looking around does not count as moving.
 
-### 6.4 Free-roam design (no combat, one person)
+### 6.4 Free-roam design (no combat, one person) — research context; decision #9 overrides the landmark
+### ideas below: the shipped world is deliberately empty (dunes, rocks, sky only)
 
 - **No minimap, no markers.** Wayfinding is diegetic: a few tall "flag" landmarks visible from far away (rock
   arch, crystal spire, the hills themselves) plus short-range "breadcrumbs" (cave mouths, worm-sign circles,
@@ -160,7 +183,7 @@ three.js vs a canvas-2D raycaster — see §7.
 - Pillars: freedom, discovery, emergence. With no NPCs, emergence = weather + worm systems interacting with the
   player's own habits — the reckless-run rule is exactly such a system.
 
-### 6.5 Rendering options (decision pending — §7 Q1)
+### 6.5 Rendering (decided 2026-12-10: hand-rolled WebGL — first option below)
 
 - **Hand-rolled WebGL** (recommended): one scene graph, two cameras; heightfield chunks, tube caves, sprite
   particles, glass sphere with fresnel. ~2–2.5k lines of engine + game code, zero deps, matches the house style
@@ -170,26 +193,30 @@ three.js vs a canvas-2D raycaster — see §7.
 - **Canvas-2D raycaster**: retro charm, but real dune relief, 3D caves and a 200 m worm are painful there;
   not recommended for this brief.
 
-## 7. Open questions (draft — to be answered, then this plan finalizes)
+## 7. Decisions (answered 2026-12-10)
 
-1. **Rendering stack** — hand-rolled WebGL (rec) / three.js / canvas-2D raycaster.
-2. **Dish shape** — terrain fills the lower sphere as a bowl under a glass dome (rec) / wider flat disc / other.
-3. **Legs** — one brisk-walk speed ~2.5 m/s, no sprint (rec) / walk + sprint. Reckless timer resets after 1 s
-   of no movement input; looking around never resets it.
-4. **Worm scale & speed model** — proposed: ~200 m long, ~15 m girth; cruise 15 m/s, burst 30 m/s, acceleration
-   4 m/s²; body undulation frequency derived from speed (kinematics computed, not tweened) — confirm or adjust.
-5. **Worm threat** — caught = swallowed, fade-out, respawn at spawn, worm wanders off (rec) / pure spectacle /
-   death ends the walk (back outside). Do caves shelter you from it? (rec: yes)
-6. **Tapping the glass** — 50/50 worm/storm, event anchored at the tapped point — the worm surfaces under your
-   tap, the storm starts there (rec) / 50/50 at a random spot / weighted odds.
-7. **Gravity & jump** — Earth-like 9.8 m/s², ~0.5 m hop (rec) / floaty low gravity.
-8. **Clock** — start exploring ~08:00; 300 s full cycle; clock keeps running in globe view; night = stars, moon
-   and dim light, no rule changes (rec) / start at noon / night changes worm behaviour.
-9. **What fills the world** — sparse natural landmarks (arches, spires, bones, worm-sign circles) + caves dim
-   but navigable, optional faint crystal glow, no inventory (rec) / pitch-dark caves needing a found light /
-   total emptiness.
+| # | Question | Decision |
+|---|----------|----------|
+| 1 | Rendering stack | **Hand-rolled WebGL**, zero runtime dependencies. |
+| 2 | World shape | **Bowl under a glass dome** — ~1.1 km walkable dish inside the 1-mile sphere. |
+| 3 | Movement | **One brisk walk ~2.5 m/s**, no sprint. Reckless timer: continuous movement; resets after ≥ 1 s of no movement input; looking around never counts. |
+| 4 | Worm scale & speed | **~200 m long, ~15 m girth; cruise 15 m/s, burst 30 m/s, accel 4 m/s²**; undulation frequency derived from speed — computed kinematics, no tweened animation. |
+| 5 | Worm threat | **Swallow kills** — on sand, being caught ends the walk. **On the rocks it cannot kill you: it looms up menacingly for 10 seconds, then crawls back into the sand.** |
+| 6 | Tapping the glass | **50/50 worm or sandstorm.** The worm surfaces at a **random spot**. The storm rolls in **from one random direction**, sweeps across the land from side to side, fills the sky with sand, then settles — leaving the dunes in **new procedurally generated positions**. |
+| 7 | Gravity & jump | **Earth-like**: 9.8 m/s², ~0.5 m hop. |
+| 8 | Day/night | **Start at noon**; 300 s full cycle; **the clock always runs** (globe view shows interior time); night makes the **procedurally generated stars** appear (random positions). |
+| 9 | World content | **Nothing but you, the dunes, the rock cliff formations and the sky** — no landmarks, no POIs, no vignettes. |
 
-Defaults assumed unless vetoed: sandstorm = ~60 s visibility + wind event, no damage, visible from outside as
-swirling sand; audio = WebAudio synthesis (wind bed, footsteps, worm rumble, storm howl) with a mute toggle;
-no minimap/markers; 60 fps target on a mid-range phone; `preview.png` + README at the end; the day-3 door
-opened 3 Dec, so this ships as a late entry (allowed and listed).
+### Flagged assumptions (veto any and this plan adjusts)
+
+- **Death handling**: swallowed → fade to black → you wake back at the spawn point (the worm is gone).
+  Alternative would be "death ends the walk, back outside the globe".
+- **"On the rocks"** = standing anywhere in the rock zone, including inside caves; sand zone = the dune field.
+- **Storm timing**: ~45 s of sweep, then a short settle, then the dune reseed. A tap-summoned worm with nobody
+  inside performs its spectacle for ~30–60 s before submerging.
+- **Caves** are dim but navigable (depth-darkened shading); no light items, no inventory — consistent with the
+  empty-world decision.
+- **Audio**: WebAudio synthesis (wind bed, footsteps, worm rumble/roar, storm howl) with a mute toggle — the
+  house pattern from days 1–2, unless you say otherwise.
+- **No minimap, no markers** (falls out of the empty-world decision). Performance target: 60 fps on a
+  mid-range phone.
