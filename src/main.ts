@@ -53,6 +53,12 @@ export interface ArrakisDebugHandle {
   pos(): [number, number, number];
   recklessSeconds(): number;
   teleport(x: number, z: number): void;
+  /** Direct yaw set — headless tests turn without pointer-edge clamping. */
+  setYaw(y: number): void;
+  /** Entrance mouths + exit-ramp azimuths (headless walk-in/walk-out tests). */
+  entrances(): { x: number; z: number; ax: number; az: number; l: number }[];
+  /** Which surface wins at (x, z) for feet at y — headless geometry traces. */
+  probe(x: number, z: number, y: number): { terrain: number; native: number; floor: number; inside: boolean };
 }
 
 class App {
@@ -121,6 +127,7 @@ class App {
     // as a bare function.
     this.caves = generateCaves((x, z) => this.terrain.heightAt(x, z));
     this.terrain.carveDepressions(this.caves.entrances);
+    this.terrain.entranceRamps(this.caves.entrances);
     this.terrain.composeShading();
     this.terrain.mesh(gl);
     this.caveMesh = buildCaveMesh(gl, this.caves);
@@ -177,6 +184,17 @@ class App {
       pos: (): [number, number, number] => [...self.player.pos],
       recklessSeconds: (): number => self.player.recklessSeconds(),
       teleport: (x: number, z: number): void => self.player.teleport(x, z),
+      setYaw: (y: number): void => {
+        self.player.yaw = y;
+      },
+      entrances: (): { x: number; z: number; ax: number; az: number; l: number }[] =>
+        self.caves.entrances.map((e) => ({ x: e.x, z: e.z, ax: e.rampAx, az: e.rampAz, l: e.rampL })),
+      probe: (x: number, z: number, y: number) => ({
+        terrain: self.terrain.heightAt(x, z),
+        native: self.caves.nativeFloorAt(x, z),
+        floor: self.caves.floorAt(x, z),
+        inside: self.caves.inside(x, y + 1, z),
+      }),
     };
     (window as unknown as { arrakis?: ArrakisDebugHandle }).arrakis = handle;
 

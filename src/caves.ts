@@ -45,6 +45,22 @@ export interface Entrance {
   depth: number;
   /** World y of the tube top (the mouth) at this point. */
   mouthY: number;
+  // --- round 4b: exit ramp corridor (see generateCaves / Terrain.entranceRamps) ---
+  /** Ramp azimuth, unit xz: the walkable direction out of the mouth. */
+  rampAx: number;
+  rampAz: number;
+  /** Perpendicular to the azimuth, unit xz. */
+  rampPx: number;
+  rampPz: number;
+  /** Ramp length along the azimuth, metres (slope-targeted, see below). */
+  rampL: number;
+  /** Ramp start height = the tube floor at the mouth, metres. */
+  rampY0: number;
+  /** Ramp end height = the carved terrain at t = rampL, metres. */
+  rampY1: number;
+  /** Corridor half-widths: full ramp inside w0, blended out to w1. */
+  rampW0: number;
+  rampW1: number;
 }
 
 interface Passage {
@@ -141,8 +157,32 @@ export class CaveSystem {
    * Walkable floor at (x, z) inside the cave system, or -Infinity outside
    * one. Chamber/tunnel floor = centre y − 0.75·radius (round-3 spec); where
    * volumes overlap the higher floor wins so nothing sinks through two.
+   * Round 4b: inside an entrance's exit-ramp corridor the floor is ramped up
+   * from the tube floor toward the terrain (shared with the terrain wedge),
+   * so walking out of a mouth is a continuous climb, not a blocked step.
    */
   floorAt(x: number, z: number): number {
+    const native = this.nativeFloorAt(x, z);
+    if (native === -Infinity) return native;
+    for (const e of this.entrances) {
+      const dx = x - e.x;
+      const dz = z - e.z;
+      const t = dx * e.rampAx + dz * e.rampAz;
+      if (t < 0 || t > e.rampL + 3) continue;
+      const q = Math.abs(dx * e.rampPx + dz * e.rampPz);
+      if (q > e.rampW1) continue;
+      const ramp = e.rampY0 + (e.rampY1 - e.rampY0) * smooth01(t / e.rampL);
+      const blend = smooth01((q - e.rampW0) / (e.rampW1 - e.rampW0));
+      const ramped = ramp + (native - ramp) * blend;
+      return native > ramped ? native : ramped;
+    }
+    return native;
+  }
+
+  /** Chambers + passages only, no exit-ramp corridor (used by planning —
+   *  public because `planExitRamps` must not read the ramped floor it is
+   *  about to plan: that would mix placeholder ramp values into its input). */
+  nativeFloorAt(x: number, z: number): number {
     let best = -Infinity;
     for (const ch of this.chambers) {
       if (Math.hypot(x - ch.x, z - ch.z) < ch.r) {
@@ -357,15 +397,101 @@ export const generateCaves = (surfaceAt: (x: number, z: number) => number): Cave
       radius: 8 + rand() * 4, // 8-12 m
       depth: 6 + rand() * 4,  // 6-10 m
       mouthY: p.ys[bestI]! + p.rs[bestI]!,
+      // Round 4b exit-ramp corridor; planExitRamps fills these in below.
+      rampAx: 1,
+      rampAz: 0,
+      rampPx: 0,
+      rampPz: 1,
+      rampL: 12,
+      rampY0: 0,
+      rampY1: 0,
+      rampW0: 3.5,
+      rampW1: 10,
     });
   }
   if (sys.entrances.length === 0) {
     // Should not happen (the seed passage is forced); fail loudly anyway.
     throw new Error('caves: no entrance found');
   }
+  planExitRamps(sys, surfaceAt);
 
   sys.genMs = performance.now() - t0;
   return sys;
+};
+
+// --- exit ramps (round 4b) ---------------------------------------------------
+
+/** Smoothstep 0→1. */
+const smooth01 = (t: number): number => {
+  const u = t < 0 ? 0 : t > 1 ? 1 : t;
+  return u * u * (3 - 2 * u);
+};
+
+/**
+ * Round 4b: plan the on-foot exit corridor for every entrance.
+ *
+ * The tube floor sits metres below the crater floor and `inside()` stays true
+ * across the whole crater column, so walking back out used to meet a step-up
+ * the wall backstop blocked. Fix: one ramp surface per mouth, shared by the
+ * cave floor (`floorAt`) and the terrain (`Terrain.entranceRamps`), so every
+ * inside()↔terrain switch point is continuous in both directions.
+ *
+ * The ramp runs along the walkable azimuth φ (lowest terrain slope around the
+ * crater) from the tube floor at the mouth up to the carved terrain at
+ * t = rampL, shaped as a smoothstep so its steepest slope is 1.5·rise/rampL;
+ * rampL is solved for a ~32° cap. The corridor is a trench through the crater
+ * (terrain = ramp inside it), not a fin: the ramp endpoint IS the carved
+ * terrain, so it meets the hillside exactly at t = rampL.
+ */
+const planExitRamps = (sys: CaveSystem, surfaceAt: (x: number, z: number) => number): void => {
+  const TAN_CAP = Math.tan((32 * Math.PI) / 180);
+  for (const e of sys.entrances) {
+    const tubeFloorY = sys.nativeFloorAt(e.x, e.z);
+    // Model of the carved terrain along a direction: the circular crater
+    // depression on top of the pre-carve surface (same formula as
+    // Terrain.carveDepressions), so ramp params match the real field.
+    const carved = (d: number, dirX: number, dirZ: number): number => {
+      const dd = Math.min(d / e.radius, 1);
+      const t = 1 - dd * dd;
+      return surfaceAt(e.x + dirX * d, e.z + dirZ * d) - e.depth * t * t;
+    };
+    // Azimuth: lowest steepest slope within 30 m of the mouth.
+    let bestAx = 1;
+    let bestAz = 0;
+    let bestScore = Infinity;
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2;
+      const ax = Math.cos(a);
+      const az = Math.sin(a);
+      let score = 0;
+      for (let d = 2; d <= 28; d += 2) {
+        const s = Math.abs(carved(d + 2, ax, az) - carved(d - 2, ax, az)) / 4;
+        if (s > score) score = s;
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        bestAx = ax;
+        bestAz = az;
+      }
+    }
+    // Ramp length, one shot and conservative: the rise to the crater rim is a
+    // lower bound on what the ramp must climb, so L = 1.5·rise/tan(cap) keeps
+    // the smoothstep's steepest slope at ~cap. (Iterating against the carved
+    // field oscillated between the crater-rim and hillside models and landed
+    // on a too-short, too-steep ramp the player's 50° slope rule refuses.)
+    const riseRim = carved(e.radius, bestAx, bestAz) - tubeFloorY;
+    const rampL = Math.max(10, Math.min(45, (1.5 * riseRim) / TAN_CAP));
+    const rampY1 = carved(rampL + 3, bestAx, bestAz);
+    e.rampAx = bestAx;
+    e.rampAz = bestAz;
+    e.rampPx = -bestAz;
+    e.rampPz = bestAx;
+    e.rampL = rampL;
+    e.rampY0 = tubeFloorY;
+    e.rampY1 = rampY1;
+    e.rampW0 = 3.5;
+    e.rampW1 = 10;
+  }
 };
 
 // --- meshing ------------------------------------------------------------------

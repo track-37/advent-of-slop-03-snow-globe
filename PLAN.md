@@ -297,3 +297,20 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   out meets a blocked step-up; X/Esc is the only exit. Planned fix: a continuous walkable ramp —
   cave floor ramps from tube floor up to crater level near each mouth, plus a terrain ramp wedge
   inside the crater from crater floor to the rim (~15-30° both legs) — so entry AND exit are on foot.
+
+- **Round 4b — on-foot cave entry and exit (2026-12-11; subagent started it, orchestrator finished).**
+  Each entrance gets an exit-ramp corridor shared by both surfaces: `caves.floorAt` ramps the cave
+  floor from the tube floor up toward crater/rim level inside the corridor, and
+  `Terrain.entranceRamps` makes the heightfield follow the SAME surface there (a trench through the
+  crater whose far end equals the carved field), so every inside()↔terrain switch point is
+  continuous in both directions. Ramp azimuth = the lowest-slope direction around the crater;
+  length solved one-shot from the rise to the crater rim (L = 1.5·rise/tan 32°, clamped 10-45 m).
+  Review fixes: (1) `planExitRamps` read `tubeFloorY` from the ramped `floorAt`, mixing its own
+  placeholder ramp values into its input (max(native, 0) = 0 → negative rise → L clamped to 8 m →
+  a ~63° ramp the 50° slope rule rightly refuses) → it now reads `nativeFloorAt`; (2) the iterative
+  L-solve oscillated between crater-rim and hillside models → replaced by the one-shot conservative
+  solve; (3) two test-harness bugs, not game bugs: `face()` assumed the pointer starts at x=640
+  (under pointer lock movementX is the delta from the LAST dispatched position) and 180° turns
+  clamped at the screen edge lost the rotation — the debug handle gained `setYaw` for tests.
+  Verified headless at BOTH entrances: walk in on foot, walk back out on foot, end at rim height,
+  position stable, zero console errors; regression walkthrough clean.

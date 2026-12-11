@@ -446,6 +446,45 @@ export class Terrain {
   }
 
   /**
+   * Round 4b: the terrain-side half of the exit-ramp corridor. `caves.floorAt`
+   * ramps the cave floor from the tube floor up toward the surface; this makes
+   * the heightfield follow the SAME surface inside the corridor (same formula,
+   * same guards), so every inside()↔terrain switch point is continuous in both
+   * directions and walking out of a mouth is a climb, not a blocked step. The
+   * ramp replaces the terrain inside the corridor — a trench through the crater
+   * whose end (t = rampL) equals the carved field, meeting the hillside exactly.
+   * Run between carveDepressions and composeShading.
+   */
+  entranceRamps(entrances: readonly Entrance[]): void {
+    for (const e of entrances) {
+      const reach = e.rampL + 4;
+      const i0 = Math.max(0, Math.floor((e.x - reach - GRID_MIN) / STEP));
+      const i1 = Math.min(GRID_N - 1, Math.ceil((e.x + reach - GRID_MIN) / STEP));
+      const j0 = Math.max(0, Math.floor((e.z - reach - GRID_MIN) / STEP));
+      const j1 = Math.min(GRID_N - 1, Math.ceil((e.z + reach - GRID_MIN) / STEP));
+      for (let j = j0; j <= j1; j++) {
+        const z = GRID_MIN + j * STEP;
+        for (let i = i0; i <= i1; i++) {
+          const x = GRID_MIN + i * STEP;
+          const dx = x - e.x;
+          const dz = z - e.z;
+          const t = dx * e.rampAx + dz * e.rampAz;
+          if (t < 0 || t > e.rampL + 3) continue;
+          const q = Math.abs(dx * e.rampPx + dz * e.rampPz);
+          if (q > e.rampW1) continue;
+          const tc = Math.max(0, Math.min(1, t / e.rampL));
+          const s = tc * tc * (3 - 2 * tc);
+          const ramp = e.rampY0 + (e.rampY1 - e.rampY0) * s;
+          const b = Math.max(0, Math.min(1, (q - e.rampW0) / (e.rampW1 - e.rampW0)));
+          const bs = b * b * (3 - 2 * b);
+          const idx = j * GRID_N + i;
+          this.height[idx] = ramp + (at(this.height, idx) - ramp) * bs;
+        }
+      }
+    }
+  }
+
+  /**
    * Normals and colours (pass 2 of 2). Central differences of the completed
    * (and carved) field; sand crest↔trough colours blended into grey-brown
    * rock with sedimentary strata banding; cave-entrance interiors darkened
