@@ -2,8 +2,9 @@
 
 Day 3 of [Advent of AI Slop](https://advent-of-slop.quesma.com/day/3/): a snow globe one mile across,
 with the Dune desert of Arrakis sealed inside the glass. Tap the glass and the desert answers — a
-sandworm arcs through the dish or a sandstorm rolls in and settles into brand-new dunes — or step
-inside and walk the dunes alone under a five-minute sky.
+sandworm surfaces from beneath the dunes, head spraying sand as it barely breaks the surface, or a
+sandstorm rolls in and settles into brand-new dunes — or step inside and walk the dunes alone under
+a five-minute sky.
 
 - **Globe view** — drag to orbit, wheel to zoom, tap the glass for the 50/50 worm-or-storm.
 - **Inside** — desktop: click to look, WASD to walk, Space to jump, Esc/✕ to step back out;
@@ -22,7 +23,9 @@ browser at boot:
 - terrain, dunes, rock hills and caves: seeded value-noise fBm / ridged multifractal over a
   369×369 heightfield (`src/terrain.ts`, `src/caves.ts`);
 - sky, sun/moon discs and the procedural star field: `src/sky.ts`;
-- the sandworm's 200 m body: a snake-follow spline swept tube, rebuilt per frame (`src/worm.ts`);
+- the sandworm's 200 m body: a snake-follow spline swept tube, rebuilt per frame, with a pooled
+  point-sprite sand spray at the breaching head and a fading wormsign wake along its path
+  (`src/worm.ts`);
 - all audio: one synthesised noise buffer plus oscillators (`src/audio.ts`), no samples;
 - rendering: hand-rolled WebGL (no three.js), GLSL ES 1.00 (`src/gl/`).
 
@@ -31,13 +34,15 @@ camera zoomed two notches), approved by the author before shipping.
 
 ## How it was made
 
-Built on 2026-12-11 with **OpenCode** as the agent and **Qwen 4** as the model, over nine rounds
-(skeleton → dunes → rocks & caves → desktop FPS → mobile sticks → sky → worm → storm → feel & ship).
+Built on 2026-12-11 with **OpenCode** as the agent and **Qwen 4** as the model, over a dozen rounds
+(skeleton → dunes → rocks & caves → desktop FPS → mobile sticks → sky → worm → storm → feel & ship →
+post-ship fixes, including the sandworm rework that put the worm back under the sand).
 Several rounds were delegated to OpenCode subagents and reviewed round-by-round by the orchestrating
 session; the living spec is `PLAN.md`, which records every round, decision and bug.
 
-Tokens used by the session (as of the final push, from the OpenCode session database):
-≈10.0M input / ≈129K output / ≈302K reasoning / ≈58.9M cache-read.
+Tokens used by the build session (from the OpenCode session database, as of its final push):
+≈10.0M input / ≈129K output / ≈302K reasoning / ≈58.9M cache-read. The sandworm-rework session
+(2026-12-11): ≈463K input / ≈37K output / ≈70K reasoning / ≈8.4M cache-read.
 
 ## Commands
 

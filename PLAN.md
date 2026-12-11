@@ -417,3 +417,47 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   and hidden inside; Call Sandworm → chasing spectacle; Call Sandstorm → storm rolling; FOV-90
   globe + inside screenshots inspected; regression walkthrough and worm suite clean; zero console
   errors.
+
+- **Round 7b — sandworm rework: keep it in the sand (2026-12-11; user bug report after round 10,
+  orchestrator).** User report with screenshot: the worm "flies through the air, travels a little
+  too fast, and its wave-like motion is greatly exaggerated" — a zigzag silhouette high in the sky.
+  Root causes in `src/worm.ts`: (1) the tap spectacle's `cruiseTarget = 450` m cruise lift (round 7's
+  globe-visibility aid) made the worm literally fly 450 m above the dunes; (2) the undulation
+  amplitude was multiplied by the min-pixel `renderScale` (~17× at globe distance) → a ~23 m lateral
+  zigzag on a 42 m wavelength; (3) a vertical sine (`cruiseLift·0.045·sin(…)`) added ±20 m of
+  vertical flail on top. Research: DNEG animated ~90% of the worm's mass underground for Part Two
+  (shallow container, sand chaos at the surface); the books/Fremen lore keep Shai-Hulud beneath the
+  sand, breaching at rhythmic vibrations; ILM's Krayt dragon "swims like a shark in Jaws" with most
+  of the body hidden; Hostlife22/sandworm never scales the body away for burial and spawns dust only
+  at surface intersections; the traveling-wave-along-a-recorded-path recipe (phase lag `−i·k`,
+  amplitude envelope, wave speed from head speed) is what the code already had — it just needed
+  taming. Rework:
+  - cruise lift + vertical sine deleted; the body rides SUBMERGED_DROP·R below the sand (terrain
+    depth hides it) with a head-local rise profile `rise(s) = clamp01((breach·(BREACH_LEN +
+    RISE_SPAN) − s)/RISE_SPAN)` — only the first 20 m of the 200 m body pierce the surface ("barely
+    surfacing"), the front sweeping head-first both ways (up while breaching, down while diving).
+  - the submerged drop is depth-aware (`max(SUBMERGED_DROP·R, r·1.25 + R)`) so even the
+    min-pixel-inflated radius stays hidden at globe distance (an inflated tube 6 m under the sand
+    would otherwise poke through the dunes as a moving bulge).
+  - undulation amplitude tied to the TRUE body radius only (0.35·R ≈ 0.84 m lateral); speeds
+    cruise 15→10, burst 30→20 m/s (burst ≈ 72 km/h, inside the book's "up to 80 km/h");
+    emerge/dive/loom-approach scaled to match.
+  - breach in exactly two situations (user decision): the reckless chase breaches inside
+    BREACH_DIST = 70 m (submerged wormsign approach first — it starts `chasing` with breach 0), and
+    the tap/"Call Sandworm" spectacle breaches for its 30–60 s run. Loom keeps its rear-up pose.
+  - new surface effects: a pooled point-sprite sand spray (240 particles, gravity + fade, a
+    min-pixel floor; continuous plume while the head is near the surface, subtle puffs where a
+    buried body passes under, bursts on breach/dive/swallow) and a wormsign wake — a 160 m fading
+    dark ribbon along the path history, min-pixel-inflated width, polygon-offset against the dunes.
+  - debug handle: `worm()` gains `ringY` (the head ring's real world y) so the flight regression is
+    measurable, not eyeballable.
+  Verified headless (`/tmp/opencode/day3-r7b-worm.mjs` + visual2/crop/diff2): spectacle head-ring
+  altitude max +0.8 m / min −31 m over 15 s (flight bug read ~450 m); chase starts submerged
+  (depth 1.00), breaches at ~48 m with the head at the sand line, max speed 20.00 m/s, swallow →
+  respawn drift 0.00 m; rock loom rears to 14.8 m, survives, dives, drift 0.00 m; spectacle → idle
+  in 32–60 s; zero console errors in every run; noon inside screenshot shows the head dome at the
+  sand surface with a spray plume; a 4× crop of the globe view shows the worm as a small dark speck
+  with its wake on the dunes — the intended understated read ("what you don't see is more
+  frightening"). Note for future pixel-diff attempts: the light grading EASES toward the phase
+  target after `setPhase`, so two frames 1.5 s apart differ by ~5.2k px scene-wide with no worm at
+  all (noise floor == worm diff); altitude measurements + screenshots are the reliable proof here.
