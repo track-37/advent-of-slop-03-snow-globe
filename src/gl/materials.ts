@@ -150,11 +150,39 @@ void main() {
 }
 `;
 
+/**
+ * Cave fragment stage: same vertex colouring as the terrain, but the light
+ * budget is the "dim but navigable" one (PLAN §7): ambient ≈ 0.15 plus a
+ * diffuse term. Depth-from-entrance darkening is baked into the vertex
+ * colours by src/caves.ts, so no fog and no extra uniforms here.
+ */
+const CAVE_FS = `
+precision mediump float;
+varying vec3 vWorld;
+varying vec3 vNormal;
+varying vec3 vColor;
+uniform vec3 uColor;
+uniform vec3 uLightDir;
+void main() {
+  vec3 N = normalize(vNormal);
+  vec3 L = normalize(uLightDir);
+  float diff = max(dot(N, L), 0.0);
+  // Hemispherical bounce: cave floors catch light the walls miss. Keeps the
+  // interior "dim but navigable" (PLAN §7) without light items.
+  float bounce = 0.5 + 0.5 * N.y;
+  vec3 col = uColor * vColor * (0.15 + 0.55 * diff + 0.45 * bounce);
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
 /** Lambert surface with optional distance fog (uFogFar <= 0 disables it). */
 export const createSurfaceProgram = (gl: GL): Program => new Program(gl, SURFACE_VS, SURFACE_FS);
 
 /** Surface program with per-vertex colour multiplied into uColor (terrain). */
 export const createTerrainProgram = (gl: GL): Program => new Program(gl, TERRAIN_VS, TERRAIN_FS);
+
+/** Cave interiors: terrain vertex stage, dim ambient + diffuse (PLAN §7). */
+export const createCaveProgram = (gl: GL): Program => new Program(gl, TERRAIN_VS, CAVE_FS);
 
 /** Fresnel glass: tinted rim, warm specular glint, alpha from fresnel+spec. */
 export const createGlassProgram = (gl: GL): Program => new Program(gl, GLASS_VS, GLASS_FS);

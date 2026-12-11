@@ -1,18 +1,21 @@
 /**
  * Day 3 — Snow Globe of Arrakis. Boot, mode state machine, cameras, input and
  * the frame loop. Round 2: the dish is real — `src/terrain.ts` generates the
- * dune heightfield and its chunks are drawn in both views (through the glass,
- * and from a first-person eye at the spawn point). Player, worm and storm
- * arrive in later rounds.
+ * dune heightfield and its chunks are drawn in both views. Round 3: the east
+ * half grows rocky hills (`terrain.ts` mask + ridged relief) with a seeded
+ * cave system underneath (`src/caves.ts`); entrance craters are carved into
+ * the heightfield and the cave meshes draw in the inside view whenever the
+ * eye is near them. Player movement, worm and storm arrive in later rounds.
  */
 
 import './style.css';
-import { createGL, Program, type GL } from './gl/renderer';
-import { createGlassProgram, createSurfaceProgram, createTerrainProgram } from './gl/materials';
+import { createGL, Program, type GL, type Mesh } from './gl/renderer';
+import { createCaveProgram, createGlassProgram, createSurfaceProgram, createTerrainProgram } from './gl/materials';
 import { add, identity, lookAt, normalize, perspective, type Mat4, type Vec3 } from './gl/math';
+import { buildCaveMesh, generateCaves, type CaveSystem } from './caves';
 import { GlobeScene } from './globe';
 import { Starfield } from './sky';
-import { Terrain, GLOBE_RADIUS, spawnPoint } from './terrain';
+import { Terrain, DISH_RADIUS, GLOBE_RADIUS, rockMaskAt, spawnPoint } from './terrain';
 import { initUi, type Mode, type Ui } from './ui';
 
 const FOV = (50 * Math.PI) / 180;
@@ -42,6 +45,9 @@ class App {
   private readonly stars: Starfield;
   private readonly globe: GlobeScene;
   private readonly terrain: Terrain;
+  private readonly caves: CaveSystem;
+  private readonly caveMesh: Mesh;
+  private readonly caveProgram: Program;
   /** Chunk vertices are already in world space: identity model matrix. */
   private readonly terrainModel: Mat4 = identity();
 
@@ -77,15 +83,46 @@ class App {
 
     this.surface = createSurfaceProgram(gl);
     this.terrainProgram = createTerrainProgram(gl);
+    this.caveProgram = createCaveProgram(gl);
     const glass = createGlassProgram(gl);
     this.stars = new Starfield(gl);
     this.globe = new GlobeScene(gl, this.surface, glass, GLOBE_RADIUS);
-    this.terrain = new Terrain(gl);
+
+    // World generation order (round 3): terrain heights → cave system against
+    // the finished surface → carve the entrance depressions → normals/colours
+    // → meshes. Total boot generation must stay under ~500 ms (PLAN §5).
+    const bootT0 = performance.now();
+    this.terrain = new Terrain();
+    // Bound wrapper: heightAt reads this.height, and generateCaves calls it
+    // as a bare function.
+    this.caves = generateCaves((x, z) => this.terrain.heightAt(x, z));
+    this.terrain.carveDepressions(this.caves.entrances);
+    this.terrain.composeShading();
+    this.terrain.mesh(gl);
+    this.caveMesh = buildCaveMesh(gl, this.caves);
+    const bootMs = performance.now() - bootT0;
     console.info(
       `[terrain] dish generated in ${this.terrain.stats.genMs.toFixed(1)} ms ` +
       `(relief ${this.terrain.stats.maxRelief.toFixed(1)} m, ` +
       `max slope ${this.terrain.stats.maxSlope.toFixed(2)})`,
     );
+    console.info(
+      `[caves] ${this.caves.chambers.length} chambers, ${this.caves.passages.length} passages, ` +
+      `${this.caves.entrances.length} entrances in ${this.caves.genMs.toFixed(1)} ms`,
+    );
+    console.info(`[world] boot generation ${bootMs.toFixed(1)} ms`);
+    // Spawn → rock-boundary distance along the spawn row (PLAN §3: 150-250 m).
+    {
+      const [sx, sz] = spawnPoint();
+      let lo = sx;
+      let hi = DISH_RADIUS;
+      for (let i = 0; i < 40; i++) {
+        const mid = (lo + hi) / 2;
+        if (rockMaskAt(mid, sz) > 0.5) hi = mid;
+        else lo = mid;
+      }
+      console.info(`[world] spawn is ${(hi - sx).toFixed(0)} m from the rock boundary`);
+    }
 
     this.ui = initUi({
       onStepInside: () => this.switchMode('inside'),
@@ -113,7 +150,9 @@ class App {
       // inside camera wants a near-horizontal view with the horizon in frame.
       this.pitch = next === 'inside' ? 0.12 : START_PITCH;
       if (next === 'inside') {
-        this.ui.toast('Procedural dunes at the angle of repose. Walking arrives in round 4.');
+        // PLAN §3: the spawn faces the rocky hills, so the caves are ahead.
+        this.yaw = Math.PI / 2;
+        this.ui.toast('Dunes at the angle of repose; rocky hills with cave mouths ahead. Walking arrives in round 4.');
       }
       this.ui.fade(false);
       this.fading = false;
@@ -202,7 +241,32 @@ class App {
       this.globe.draw(proj, view, eye, LIGHT_DIR);
     } else {
       this.drawTerrain(proj, view, eye, FOG_NEAR, FOG_FAR);
+      // Cave interiors are drawn only when the eye could actually see them
+      // (round-3 spec: "drawn only when relevant"); buried rock hides them
+      // from the globe view anyway, so they are skipped there entirely.
+      if (this.caves.relevant(eye)) this.drawCaves(proj, view);
     }
+  }
+
+  /** The cave system mesh (inward-facing tubes + chambers) with the dim
+   *  cave material: ambient ≈ 0.15 + diffuse, depth darkening pre-baked in
+   *  the vertex colours (PLAN §7: dim but navigable). */
+  private drawCaves(proj: Mat4, view: Mat4): void {
+    const gl = this.gl;
+    const p = this.caveProgram;
+    p.use();
+    gl.uniformMatrix4fv(p.uniform('uProj'), false, proj);
+    gl.uniformMatrix4fv(p.uniform('uView'), false, view);
+    gl.uniformMatrix4fv(p.uniform('uModel'), false, this.terrainModel);
+    gl.uniform3f(p.uniform('uColor'), 1, 1, 1);
+    gl.uniform3f(p.uniform('uLightDir'), LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2]);
+    // Inward-facing geometry; culling off keeps it visible from any side
+    // (the depth buffer still hides it inside solid rock).
+    gl.disable(gl.CULL_FACE);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    this.caveMesh.draw(p);
+    gl.enable(gl.CULL_FACE);
   }
 
   /** The 16 dune chunks with the vertex-coloured surface program. */

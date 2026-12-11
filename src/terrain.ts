@@ -1,12 +1,22 @@
 /**
- * Round 2 — dune terrain: the seeded heightfield over the dish, its chunked
- * meshing and its shading data (PLAN.md §3, §5 item 2, §6.1).
+ * Round 2+3 — terrain: the seeded heightfield over the dish, its chunked
+ * meshing and its shading data (PLAN.md §3, §5 items 2–3, §6.1).
  *
  * The dish is the sphere's interior: the base bowl follows
  * y_base(r) = -sqrt(R² - r²), so the sand rim meets the glass exactly where
  * the sphere is. Dune relief (asymmetric windward/slip-face profiles, warped
  * by fBm, clamped to the angle of repose) is added on top and faded to zero
  * at the dish rim, so the rim curve lies exactly on the glass.
+ *
+ * Round 3 adds the rock zone (east, +x): a low-frequency mask smoothsteps
+ * desert→rock across a boundary band; in the rock zone a domain-warped
+ * ridged-multifractal (`1-2|n|` squared per octave) raises cliffs up to
+ * ~150 m above the bowl while the sand relief fades out (mask blend). Sand
+ * keeps its 34° angle of repose; rock slopes relax to a steeper but still
+ * walkable tan(42°) limit so round 4's slope cap stays passable. Rock is
+ * shaded grey-brown with sedimentary strata banding (sin bands by height,
+ * noise-jittered phase). `carveDepressions` cuts the cave entrances (round
+ * 3, src/caves.ts) into the heightfield before shading/meshing.
  *
  * Grid: 369×369 samples (368×368 cells) over x,z ∈ [-550, 550] m — 369 so the
  * 4×4 chunks of 92×92 cells tile it exactly (93×93 verts = 8649 < 65535, the
@@ -16,6 +26,7 @@
  * a later round needs it elsewhere).
  */
 
+import type { Entrance } from './caves';
 import { Mesh, type GL, type MeshAttrib } from './gl/renderer';
 import { mulberry32 } from './rand';
 
@@ -37,10 +48,25 @@ const WORLD_SEED = 20261210;
 const RIM_INSET = 4;
 /** Angle of repose for dry sand: tan(34°) ≈ 0.674. */
 const REPOSE = Math.tan((34 * Math.PI) / 180);
-const RELAX_PASSES = 16;
+/** Rock relaxes to a steeper but walkable limit: tan(42°) ≈ 0.900 (PLAN §5). */
+const ROCK_TAN = Math.tan((42 * Math.PI) / 180);
+const RELAX_PASSES = 36;
+
+/**
+ * The sand→rock boundary (PLAN §3): a wavy line east of centre, rock on +x
+ * of it. The wobble is a pure function of z (verified against the spawn:
+ * (-250, 0) sits 220–238 m from the edge along the spawn row, inside the
+ * 150–250 m spec, with the hills straight ahead at +x).
+ */
+const BOUND_X = -10;
+const BOUND_WOBBLE = 45;
+/** Width of the smoothstep blend band across the boundary. */
+const BAND = 150;
 
 const CREST: [number, number, number] = [0.80, 0.66, 0.45];
 const TROUGH: [number, number, number] = [0.60, 0.47, 0.30];
+/** Rock base colour (grey-brown, PLAN round-3 spec); strata modulate it. */
+const ROCK_BASE: [number, number, number] = [0.45, 0.38, 0.32];
 
 const MESH_ATTRS: MeshAttrib[] = [
   { name: 'aPos', size: 3 },
@@ -59,7 +85,7 @@ const hash2 = (x: number, y: number, seed: number): number => {
 };
 
 /** Value noise with quintic interpolation → [0,1). */
-const valueNoise2 = (x: number, y: number, seed: number): number => {
+export const valueNoise2 = (x: number, y: number, seed: number): number => {
   const xi = Math.floor(x);
   const yi = Math.floor(y);
   const xf = x - xi;
@@ -98,8 +124,46 @@ const fbm2 = (x: number, y: number, octaves: number, seed: number): number => {
   return sum / norm;
 };
 
+/**
+ * Ridged multifractal (PLAN §6.1): per octave `1 - 2|n|`, squared → sharp
+ * rocky ridges in [0, 1]. Same octave rotation/seed-offset scheme as fbm2.
+ */
+const ridged2 = (x: number, y: number, octaves: number, seed: number): number => {
+  let sum = 0;
+  let amp = 1;
+  let norm = 0;
+  let fx = x;
+  let fy = y;
+  for (let o = 0; o < octaves; o++) {
+    const a = o * 0.5 + 0.3;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const rx = fx * ca - fy * sa + o * 31.7;
+    const ry = fx * sa + fy * ca + o * 11.3;
+    const n = 2 * valueNoise2(rx, ry, seed + o * 1013) - 1;
+    let r = 1 - 2 * Math.abs(n);
+    r *= r;
+    sum += amp * r;
+    norm += amp;
+    amp *= 0.5;
+    fx *= 2;
+    fy *= 2;
+  }
+  return sum / norm;
+};
+
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const smooth = (t: number): number => t * t * (3 - 2 * t);
+
+/**
+ * Rock-zone mask (PLAN §3): 0 in the open desert, 1 in the rock hills,
+ * smoothstepped across the boundary band. Exported for src/caves.ts, which
+ * places chambers and passages inside the rock zone.
+ */
+export const rockMaskAt = (x: number, z: number): number => {
+  const edge = BOUND_X + BOUND_WOBBLE * fbm2(z / 240, 0.37, 3, WORLD_SEED + 71);
+  return smooth(clamp01((x - edge) / BAND + 0.5));
+};
 
 /**
  * Radially clamp a square-grid point into the dish. Without this the grid's
@@ -128,7 +192,7 @@ const at = (a: Float32Array, i: number): number => {
 };
 
 export interface TerrainStats {
-  /** Peak dune relief above the bowl, metres. */
+  /** Peak relief above the bowl (dunes or rock), metres. */
   maxRelief: number;
   /** Steepest post-relaxation slope (rise/run). */
   maxSlope: number;
@@ -137,27 +201,32 @@ export interface TerrainStats {
 }
 
 /**
- * Generates the dish once at boot and uploads 16 chunk meshes. `heightAt`
- * serves the (round-4) player and the inside camera's eye height.
+ * Generates the dish once at boot. Construction runs synthesis → relaxation →
+ * heights; main.ts then lets src/caves.ts place the cave system against the
+ * finished surface, carves the entrance depressions (`carveDepressions`),
+ * finishes normals/colours (`composeShading`) and uploads the chunk meshes
+ * (`mesh`). `heightAt` serves the (round-4) player and the inside camera.
  */
 export class Terrain {
   readonly chunks: Mesh[] = [];
   readonly stats: TerrainStats;
 
   private readonly height = new Float32Array(GRID_N * GRID_N);
+  private mask = new Float32Array(GRID_N * GRID_N);
+  private relief = new Float32Array(0);
+  private depressions: readonly Entrance[] = [];
 
-  constructor(gl: GL) {
+  constructor() {
     const t0 = performance.now();
     const relief = this.synthesize();
     this.relax(relief);
-    this.compose(relief);
+    this.composeHeights(relief);
     this.stats = { maxRelief: this.maxRelief, maxSlope: this.maxSlope, genMs: performance.now() - t0 };
-    this.mesh(gl);
   }
 
   // --- generation -----------------------------------------------------------
 
-  /** Dune relief only (bowl added later), metres, one value per sample. */
+  /** Dune + rock relief only (bowl added later), metres, one value per sample. */
   private synthesize(): Float32Array {
     const rand = mulberry32(WORLD_SEED);
     const yaw = rand() * Math.PI;                 // wind direction ψ
@@ -173,12 +242,20 @@ export class Terrain {
     const sin2 = Math.sin(yaw2);
 
     const h = new Float32Array(GRID_N * GRID_N);
+    const mask = new Float32Array(GRID_N * GRID_N);
     let maxRelief = 0;
     for (let j = 0; j < GRID_N; j++) {
       const z = GRID_MIN + j * STEP;
       for (let i = 0; i < GRID_N; i++) {
         const x = GRID_MIN + i * STEP;
         const r = Math.hypot(x, z);
+        // Rim fade shared by sand and rock: relief dies at the dish edge so
+        // the rim curve stays on the glass.
+        const rim = r <= 500 ? 1 : r >= DISH_RADIUS ? 0 : smooth((DISH_RADIUS - r) / 50);
+        const m = rockMaskAt(x, z);
+        mask[j * GRID_N + i] = m;
+
+        // --- sand: wind-frame dune profile + cross-hatch second set ---
         // Wind frame: `along` runs with the wind, `across` across the crests.
         const along = x * cosY + z * sinY;
         const across = -x * sinY + z * cosY;
@@ -189,31 +266,51 @@ export class Terrain {
         const t = phase - Math.floor(phase);
         // Low-frequency sheet modulation: sand flats in patches.
         const sheet = 0.25 + 0.75 * clamp01(0.5 + 0.5 * fbm2(x / 430, z / 430, 3, WORLD_SEED + 29));
-        let d = duneProfile(t) * amp * sheet;
+        let sand = duneProfile(t) * amp * sheet;
         // Second, lower set at a different angle for cross-hatch.
         const along2 = x * cos2 + z * sin2;
         const across2 = -x * sin2 + z * cos2;
         const warp2 = fbm2(across2 / 300, along2 / 300, 2, WORLD_SEED + 47);
         const t2 = (along2 + warpAmp * 0.6 * warp2) / spacing2;
-        d += duneProfile(t2 - Math.floor(t2)) * amp2 * (0.4 + 0.6 * sheet);
-        // Fade relief to zero at the dish rim so the rim lies on the glass.
-        const mask = r <= 500 ? 1 : r >= DISH_RADIUS ? 0 : smooth((DISH_RADIUS - r) / 50);
-        d *= mask;
+        sand += duneProfile(t2 - Math.floor(t2)) * amp2 * (0.4 + 0.6 * sheet);
+
+        // --- rock: domain-warped ridged multifractal (PLAN §6.1) ---
+        // 4 octaves at a 380 m base: sharp enough to read as ridges, gentle
+        // enough (pre-relax slopes ~2-3 m/m) that the repose passes converge.
+        const wx = x + 70 * fbm2(x / 340, z / 340, 2, WORLD_SEED + 53);
+        const wz = z + 70 * fbm2(x / 340 + 91.3, z / 340 - 17.7, 2, WORLD_SEED + 59);
+        const ridge = ridged2(wx / 380, wz / 380, 4, WORLD_SEED + 61);
+        // Low-frequency massif envelope: the hills cluster into massifs
+        // instead of a uniform ridge field.
+        const massif = 0.35 + 0.65 * clamp01(0.5 + 0.5 * fbm2(x / 520, z / 520, 2, WORLD_SEED + 67));
+        const rock = rim * massif * (30 + 175 * ridge);
+
+        // Mask blend: sand relief fades out as the rock rises.
+        const d = sand * (1 - m) + m * rock;
         if (d > maxRelief) maxRelief = d;
         h[j * GRID_N + i] = d;
       }
     }
     this.maxRelief = maxRelief;
+    this.mask = mask;
+    this.relief = h;
     return h;
   }
 
   /**
    * Angle-of-repose clamp: slope-limited diffusion. Any cell-to-neighbour
-   * slope steeper than tan(34°) sheds half its excess to each other; 14
-   * Gauss-Seidel passes. This is the step that makes it read as real sand.
+   * slope steeper than the local limit sheds half its excess to each other;
+   * 28 Gauss-Seidel passes (the rock's sharper ridges need more than the
+   * dunes' 16 to converge). The limit is per-cell: sand relaxes to tan(34°),
+   * rock to tan(42°) (walkable for round 4), a pair uses the stricter of the
+   * two so the boundary band never grows a cliff. This is the step that makes
+   * it read as real ground.
    */
   private relax(h: Float32Array): void {
-    const lim = REPOSE * STEP;
+    const lim = new Float32Array(GRID_N * GRID_N);
+    for (let idx = 0; idx < lim.length; idx++) {
+      lim[idx] = STEP * (REPOSE + (ROCK_TAN - REPOSE) * at(this.mask, idx));
+    }
     for (let pass = 0; pass < RELAX_PASSES; pass++) {
       const rev = pass % 2 === 1;
       for (let jj = 0; jj < GRID_N; jj++) {
@@ -223,13 +320,46 @@ export class Terrain {
           const idx = j * GRID_N + i;
           let hc = at(h, idx);
           // Four neighbours, pairwise half-excess exchange.
-          if (i + 1 < GRID_N) this.shed(h, idx, idx + 1, hc, lim);
-          if (j + 1 < GRID_N) this.shed(h, idx, idx + GRID_N, hc, lim);
-          if (i > 0) this.shed(h, idx, idx - 1, hc, lim);
-          if (j > 0) this.shed(h, idx, idx - GRID_N, hc, lim);
+          if (i + 1 < GRID_N) this.shed(h, idx, idx + 1, hc, Math.min(at(lim, idx), at(lim, idx + 1)));
+          if (j + 1 < GRID_N) this.shed(h, idx, idx + GRID_N, hc, Math.min(at(lim, idx), at(lim, idx + GRID_N)));
+          if (i > 0) this.shed(h, idx, idx - 1, hc, Math.min(at(lim, idx), at(lim, idx - 1)));
+          if (j > 0) this.shed(h, idx, idx - GRID_N, hc, Math.min(at(lim, idx), at(lim, idx - GRID_N)));
           hc = at(h, idx);
         }
       }
+    }
+    // Bench removal: the repose passes leave contour-following terraces
+    // wherever the pre-relax slopes far exceeded the limit (the rock). A few
+    // mask-weighted 3×3 blurs round them off without moving the sand (mask 0
+    // is untouched) and without lifting the hills much.
+    for (let pass = 0; pass < 3; pass++) {
+      const out = new Float32Array(h.length);
+      for (let j = 0; j < GRID_N; j++) {
+        for (let i = 0; i < GRID_N; i++) {
+          const idx = j * GRID_N + i;
+          const m = at(this.mask, idx);
+          if (m <= 0) {
+            out[idx] = at(h, idx);
+            continue;
+          }
+          let sum = 0;
+          let wsum = 0;
+          for (let dj = -1; dj <= 1; dj++) {
+            const jj = j + dj;
+            if (jj < 0 || jj >= GRID_N) continue;
+            for (let di = -1; di <= 1; di++) {
+              const ii = i + di;
+              if (ii < 0 || ii >= GRID_N) continue;
+              const w = (di === 0 ? 2 : 1) + (dj === 0 ? 2 : 1);
+              sum += w * at(h, jj * GRID_N + ii);
+              wsum += w;
+            }
+          }
+          const blurred = sum / wsum;
+          out[idx] = at(h, idx) + m * 0.6 * (blurred - at(h, idx));
+        }
+      }
+      h.set(out);
     }
     // Steepest remaining slope, for the stats line.
     let maxSlope = 0;
@@ -258,18 +388,15 @@ export class Terrain {
   }
 
   /**
-   * bowl + relief → final height (pass 1), then normals and colours (pass 2).
-   * The two passes matter: central differences need the FINISHED field — a
-   * neighbour that has not been written yet reads as 0, and differencing
-   * against 0 at −700 m produces garbage horizontal normals, which make the
-   * sand render ambient-only (i.e. almost black).
+   * Bowl + relief → final height (pass 1 of 2). Normals/colours are pass 2
+   * (`composeShading`), run AFTER the cave entrances are carved: central
+   * differences need the FINISHED field — a neighbour that has not been
+   * written yet reads as 0, and differencing against 0 at −700 m produces
+   * garbage horizontal normals, which make the sand render ambient-only
+   * (i.e. almost black).
    */
-  private compose(relief: Float32Array): void {
+  private composeHeights(relief: Float32Array): void {
     const h = this.height;
-    const n = GRID_N * GRID_N;
-    const normals = new Float32Array(n * 3);
-    const colors = new Float32Array(n * 3);
-    const invMax = this.maxRelief > 0 ? 1 / this.maxRelief : 0;
     for (let j = 0; j < GRID_N; j++) {
       const z = GRID_MIN + j * STEP;
       for (let i = 0; i < GRID_N; i++) {
@@ -288,10 +415,56 @@ export class Terrain {
         h[idx] = bowl + d;
       }
     }
+  }
+
+  /**
+   * Cut the cave-entrance depressions (PLAN round-3 spec: radius 8-12 m,
+   * depth 6-10 m) into the heightfield. Rounded-bowl profile, zero slope at
+   * the rim so the crater blends into the hillside. Run between
+   * composeHeights and composeShading so the crater walls get real normals.
+   */
+  carveDepressions(deps: readonly Entrance[]): void {
+    this.depressions = deps;
+    for (const dep of deps) {
+      const reach = dep.radius;
+      const i0 = Math.max(0, Math.floor((dep.x - reach - GRID_MIN) / STEP));
+      const i1 = Math.min(GRID_N - 1, Math.ceil((dep.x + reach - GRID_MIN) / STEP));
+      const j0 = Math.max(0, Math.floor((dep.z - reach - GRID_MIN) / STEP));
+      const j1 = Math.min(GRID_N - 1, Math.ceil((dep.z + reach - GRID_MIN) / STEP));
+      for (let j = j0; j <= j1; j++) {
+        const z = GRID_MIN + j * STEP;
+        for (let i = i0; i <= i1; i++) {
+          const x = GRID_MIN + i * STEP;
+          const d = Math.hypot(x - dep.x, z - dep.z) / dep.radius;
+          if (d >= 1) continue;
+          const t = 1 - d * d;
+          const idx = j * GRID_N + i;
+          this.height[idx] = at(this.height, idx) - dep.depth * t * t;
+        }
+      }
+    }
+  }
+
+  /**
+   * Normals and colours (pass 2 of 2). Central differences of the completed
+   * (and carved) field; sand crest↔trough colours blended into grey-brown
+   * rock with sedimentary strata banding; cave-entrance interiors darkened
+   * so the mouths read dark through the glass.
+   */
+  composeShading(): void {
+    const h = this.height;
+    const relief = this.relief;
+    const n = GRID_N * GRID_N;
+    const normals = new Float32Array(n * 3);
+    const colors = new Float32Array(n * 3);
+    const invMax = this.maxRelief > 0 ? 1 / this.maxRelief : 0;
     for (let j = 0; j < GRID_N; j++) {
+      const z = GRID_MIN + j * STEP;
       for (let i = 0; i < GRID_N; i++) {
         const idx = j * GRID_N + i;
+        const x = GRID_MIN + i * STEP;
         const d = at(relief, idx);
+        const m = at(this.mask, idx);
         // Central differences of the completed field.
         const iL = i > 0 ? i - 1 : i;
         const iR = i < GRID_N - 1 ? i + 1 : i;
@@ -303,18 +476,32 @@ export class Terrain {
         normals[idx * 3] = -dhdx * inv;
         normals[idx * 3 + 1] = inv;
         normals[idx * 3 + 2] = -dhdz * inv;
-        // Colour: crest ↔ trough by relief, slip faces a touch darker, plus a
-        // slight per-sample noise so flat patches don't band.
+        // Colour: crest ↔ trough by relief in the sand, grey-brown rock with
+        // strata in the rock zone, blended by the mask.
         const reliefT = clamp01(d * invMax);
         const slope = Math.hypot(dhdx, dhdz);
         const shade = 1 - 0.22 * clamp01((slope - 0.25) / 0.45);
         const j1 = (hash2(i, j, 777) - 0.5) * 0.045;
         const j2 = (hash2(i, j, 1777) - 0.5) * 0.045;
         const j3 = (hash2(i, j, 2777) - 0.5) * 0.045;
+        // Sedimentary strata: sin bands by height (≈13 m spacing), phase
+        // jittered by low-frequency noise so the bands wander with the rock.
+        // Contrast kept modest — strong bands read as contour lines.
+        const bandJit = 3.5 * fbm2(x / 80, z / 80, 2, WORLD_SEED + 91);
+        const band = 0.5 + 0.5 * Math.sin(at(h, idx) * 0.5 + bandJit);
+        const strata = 0.84 + 0.32 * band;
         for (let c = 0; c < 3; c++) {
           const lo = c === 0 ? TROUGH[0] : c === 1 ? TROUGH[1] : TROUGH[2];
           const hi = c === 0 ? CREST[0] : c === 1 ? CREST[1] : CREST[2];
-          const v = (lo + (hi - lo) * reliefT) * shade + (c === 0 ? j1 : c === 1 ? j2 : j3);
+          const rb = c === 0 ? ROCK_BASE[0] : c === 1 ? ROCK_BASE[1] : ROCK_BASE[2];
+          const sandV = lo + (hi - lo) * reliefT;
+          const rockV = rb * strata;
+          let v = (sandV * (1 - m) + rockV * m) * shade + (c === 0 ? j1 : c === 1 ? j2 : j3);
+          // Cave-entrance darkening: the depressions read as shadowed mouths.
+          for (const dep of this.depressions) {
+            const dd = Math.hypot(x - dep.x, z - dep.z) / dep.radius;
+            if (dd < 1.35) v *= 0.24 + 0.76 * smooth(clamp01(dd / 1.35));
+          }
           colors[idx * 3 + c] = clamp01(v);
         }
       }
@@ -326,18 +513,17 @@ export class Terrain {
   // --- meshing ---------------------------------------------------------------
 
   /** 4×4 chunks of 92×92 cells; 93×93 verts each, Uint16 indices. */
-  private mesh(gl: GL): void {
+  mesh(gl: GL): void {
     const V = CHUNK_CELLS + 1;
     const pos = new Float32Array(V * V * 3);
     const nor = new Float32Array(V * V * 3);
     const col = new Float32Array(V * V * 3);
     const index = new Uint16Array(CHUNK_CELLS * CHUNK_CELLS * 6);
-    let k = 0;
     for (let cj = 0; cj < CHUNKS; cj++) {
       for (let ci = 0; ci < CHUNKS; ci++) {
         const i0 = ci * CHUNK_CELLS;
         const j0 = cj * CHUNK_CELLS;
-        k = 0;
+        let k = 0;
         for (let jj = 0; jj < V; jj++) {
           const j = j0 + jj;
           for (let ii = 0; ii < V; ii++) {
@@ -401,5 +587,6 @@ export class Terrain {
   }
 }
 
-/** Spawn: desert side, west of centre; the rock zone arrives in round 3 east. */
+/** Spawn: desert side, west of centre, ~220-240 m from the rock boundary;
+ *  the inside camera faces +x (the hills) — PLAN §3. */
 export const spawnPoint = (): [number, number] => [-250, 0];

@@ -255,3 +255,25 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   Known residuals: relaxation max slope 0.73 vs the 0.674 limit (16 passes don't fully converge
   isolated spikes; visually fine); far-dune moiré on the 3 m grid (no LOD yet); noise helpers still
   live in `terrain.ts` (extract when round 8's reseed needs them elsewhere).
+
+- **Round 3 — rocky hills + caves (2026-12-10→11; built by subagent across a resume, reviewed by
+  orchestrator).** `src/terrain.ts`: east rock zone via `rockMaskAt()` (boundary band with z-wobble,
+  150 m smoothstep); ridged-multifractal relief (4 octaves, domain-warped, massif envelope) blended
+  over the sand by the mask; per-cell repose limits (sand 34°, rock 42°); 36 relaxation passes +
+  mask-weighted bench smoothing; `compose()` split into heights/shading so `carveDepressions()` runs
+  between; rock vertex colours with height strata bands + entrance darkening. `src/caves.ts`: seeded
+  tunnel graph — 3-5 rejection-sampled chambers (r 10-25 m), Catmull-Rom passages (r 4-9 m) grown
+  from a seed chamber and flood-fill validated; burial constraint keeps tubes ≥ r+8 m under the
+  surface; entrance detection (tube-top clearance window) plus forced mid-span waypoints on the
+  first two passages; analytic `floorAt` / `inside` / `depthAt` / `relevant` queries for round 4;
+  one inward-facing Uint16 cave mesh (2141 verts / 3782 tris) with chamber triangles cut where tubes
+  pierce; dim shading (ambient 0.15 + hemispherical bounce), darkening with depth from the mouths.
+  `src/gl/materials.ts`: `createCaveProgram`. `src/main.ts`: generation order heights → caves →
+  carve → shading → meshes; cave meshes drawn in the inside view when `relevant()`; spawn yaw faces
+  the hills; boot stats logs. Boot generation 274 ms (budget 500); spawn 236 m from the rock
+  boundary; 3 chambers / 2 passages / 2 entrances.
+  Reviewer change: generalised the forced entrance waypoint to the second passage — the brief says
+  "caves" plural; boot log confirms two entrances.
+  Notes for round 4: residual rock slope spikes reach 48° (walkable cap is 45-50° — allow ~50° or
+  add passes); `heightAt()` now reads the carved surface; storm re-snap decisions will need
+  pre-carve heights.
