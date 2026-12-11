@@ -192,7 +192,9 @@ export const makeDishSeat = (
     }
   }
   for (let j = 0; j < segments; j++) {
-    indices.push(capCentre, ringStart[0]! + j, ringStart[0]! + j + 1);
+    // Ring angles run counter-clockwise in (x, z) as cos/sin, so the fan must
+    // consume them reversed to face up (same trap as the wall below).
+    indices.push(capCentre, ringStart[0]! + j + 1, ringStart[0]! + j);
   }
   for (let i = 0; i < rings - 1; i++) {
     const a0 = ringStart[i]!;
@@ -207,7 +209,11 @@ export const makeDishSeat = (
     }
   }
 
-  // Wall: bottom ring then top ring (the cap rim), outward-facing.
+  // Wall: bottom ring then top ring (the cap rim), outward-facing. Note the
+  // angular parametrization is (cos, sin), the mirror of makeTube's (sin,
+  // cos): with the same index order the faces would wind inward and cull
+  // away from outside, leaving the column's inside showing — the row order
+  // below is the makeSphere one, not makeTube's.
   const wallTop = positions.length / 3;
   for (let j = 0; j <= segments; j++) {
     const theta = (2 * Math.PI * j) / segments;
@@ -223,7 +229,7 @@ export const makeDishSeat = (
     const b = a + 2;
     const c = a + 1;
     const d = a + 3;
-    indices.push(a, b, c, b, d, c);
+    indices.push(a, c, b, b, c, d);
   }
 
   // Bottom cap: flat disc at bottomY, facing down (never seen, but a missing
@@ -238,7 +244,7 @@ export const makeDishSeat = (
     normals.push(0, -1, 0);
   }
   for (let j = 0; j < segments; j++) {
-    indices.push(botCentre, botRing + j + 1, botRing + j);
+    indices.push(botCentre, botRing + j, botRing + j + 1);
   }
 
   return {
