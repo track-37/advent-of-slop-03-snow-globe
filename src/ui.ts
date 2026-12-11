@@ -8,6 +8,9 @@ export type Mode = 'globe' | 'inside';
 export interface UiHandlers {
   onStepInside(): void;
   onBack(): void;
+  /** Round 9b: the globe-view summon buttons (bypass the 50/50 coin). */
+  onCallWorm(): void;
+  onCallStorm(): void;
 }
 
 export interface Ui {
@@ -31,21 +34,37 @@ export const initUi = (handlers: UiHandlers): Ui => {
   backX.setAttribute('aria-label', 'Back to the globe');
   backX.hidden = true;
 
+  // Round 9b: the globe-view summon buttons — for visitors who would rather
+  // ask the desert for something specific than gamble the tap coin.
+  const callWorm = document.createElement('button');
+  callWorm.id = 'callWorm';
+  callWorm.type = 'button';
+  callWorm.textContent = 'Call Sandworm';
+
+  const callStorm = document.createElement('button');
+  callStorm.id = 'callStorm';
+  callStorm.type = 'button';
+  callStorm.textContent = 'Call Sandstorm';
+
   const fade = document.createElement('div');
   fade.id = 'fade';
 
   const toasts = document.createElement('div');
   toasts.id = 'toasts';
 
-  document.body.append(stepInside, backX, fade, toasts);
+  document.body.append(stepInside, backX, callWorm, callStorm, fade, toasts);
 
   stepInside.addEventListener('click', handlers.onStepInside);
   backX.addEventListener('click', handlers.onBack);
+  callWorm.addEventListener('click', handlers.onCallWorm);
+  callStorm.addEventListener('click', handlers.onCallStorm);
 
   return {
     setMode(mode) {
       stepInside.hidden = mode !== 'globe';
       backX.hidden = mode !== 'inside';
+      callWorm.hidden = mode !== 'globe';
+      callStorm.hidden = mode !== 'globe';
     },
     toast(message, ms = 3500) {
       const el = document.createElement('div');

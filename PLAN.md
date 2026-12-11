@@ -407,3 +407,13 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   promotion). README rewritten: sources (none — everything procedural), how-it-was-made (OpenCode +
   Qwen 4, nine rounds, subagents reviewed round-by-round), tokens. Verified: regression walkthrough
   and the round-7 worm suite with audio wired, zero console errors (headless AudioContext clean).
+
+- **Round 9b — post-ship upgrades (2026-12-11; user-requested, orchestrator).** (1) FOV 50° → 90°
+  vertical; the globe-camera fit distance is re-scaled by `FIT_RATIO = tan(25°)/tan(FOV/2)` so the
+  composition keeps its measured margins instead of collapsing into a speck (the inside view gets
+  the intended wide-angle panorama). (2) Two globe-view buttons, "Call Sandworm" and "Call
+  Sandstorm" (bottom corners, safe-area aware, hidden in inside mode): they bypass the tap coin and
+  call `worm.summon('tap')` / `summonStorm()` directly. Verified headless: buttons visible in globe
+  and hidden inside; Call Sandworm → chasing spectacle; Call Sandstorm → storm rolling; FOV-90
+  globe + inside screenshots inspected; regression walkthrough and worm suite clean; zero console
+  errors.

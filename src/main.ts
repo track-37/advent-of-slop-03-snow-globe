@@ -40,7 +40,11 @@ import { initTouchControls, isTouchDevice, type TouchControls } from './touch';
 import { initUi, type Mode, type Ui } from './ui';
 import { Worm, type WormInfo, type WormReason } from './worm';
 
-const FOV = (50 * Math.PI) / 180;
+// Round 9b: 90° vertical FOV (the brief's wider angle). The globe-camera fit
+// distance below is re-scaled by the tan ratio so the composition keeps the
+// margins measured at the old 50° fit instead of collapsing into a speck.
+const FOV = (90 * Math.PI) / 180;
+const FIT_RATIO = Math.tan((25 * Math.PI) / 180) / Math.tan(FOV / 2);
 // Near/far chosen for depth precision at globe-view distances (~4 km): with
 // near=0.1 the depth buffer resolves only ~10 m there and the pedestal's
 // coplanar-ish discs z-fight. 0.8/12000 resolves ~1 m.
@@ -292,6 +296,9 @@ class App {
     this.ui = initUi({
       onStepInside: () => this.switchMode('inside'),
       onBack: () => this.switchMode('globe'),
+      // Round 9b: the globe buttons bypass the tap coin and call directly.
+      onCallWorm: () => this.worm.summon('tap'),
+      onCallStorm: () => this.summonStorm(),
     });
     this.ui.setMode('globe');
 
@@ -508,7 +515,8 @@ class App {
     // margins at 16:9. Portrait viewports are width-limited, so push back
     // until the globe fits across.
     const aspect = this.canvas.width / Math.max(1, this.canvas.height);
-    const fitDist = Math.max(4.75 * GLOBE_RADIUS, (2.5 * GLOBE_RADIUS) / Math.min(aspect, 1));
+    const fitDist =
+      Math.max(4.75 * GLOBE_RADIUS, (2.5 * GLOBE_RADIUS) / Math.min(aspect, 1)) * FIT_RATIO;
     const dist = Math.max(this.orbitDist, fitDist);
     const cp = Math.cos(this.pitch);
     const eye: Vec3 = [
