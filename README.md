@@ -13,7 +13,8 @@ a five-minute sky.
 - **The rock zone** — Wadi-Rum-style massifs: stratified mesas and buttes with near-vertical walls,
   banded benches and cap-rock tops, wadi chutes and talus aprons of angular boulders at their feet,
   and procedural rough stone — pits, weathering and bedding partings — as you get close. The walls
-  are solid; the chutes and the cave network are the ways in and out.
+  are solid; the chutes and the cave network are the ways in and out. The spawn stands ten metres
+  short of the zone, cliffs in view from the first step.
 - **The rules of the desert** — ten seconds of reckless walking summons a sandworm. On the sand it
   swallows you (fade, and you wake back at the spawn). On the rocks it can only loom for ten seconds
   and crawl away. The sandstorm reseeds the dune field under its wall; the hills, the caves and the

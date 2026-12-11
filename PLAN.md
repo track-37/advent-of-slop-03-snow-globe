@@ -510,3 +510,10 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
     (rock + entrances 0.000 m delta, 8/8 dunes moved); worm suite green (chase breach at ~47 m,
     max 20 m/s, rock loom, drift 0.00); walk-in trace; close-wall/bench/talus/margin screenshots;
     zero console errors. Boot generation 310-350 ms (budget 500 ms).
+- **Round 7c-6 — spawn at the rock zone's doorstep (2026-12-11; user request, orchestrator).**
+  "Make the user spawn only ~10 meters away from the rocks, so they can reach safety quick." The
+  worm's kill gate is `rockMaskAt > 0.5`, so the safety line IS the mask-0.5 boundary: `spawnPoint()`
+  now binary-searches it on the z=0 row and stands 10 m short of it (measured: mask 0.40 at spawn,
+  0.50 at +10 m; the boot log prints "spawn is 10 m from the rock boundary"). The inside camera's
+  yaw π/2 faces the massifs from the first frame, and the worm-respawn and mode-switch resets all
+  go through the same function. PLAN §3's 150-250 m spawn distance is superseded by this request.

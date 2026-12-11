@@ -867,6 +867,18 @@ export class Terrain {
   }
 }
 
-/** Spawn: desert side, west of centre, ~220-240 m from the rock boundary;
- *  the inside camera faces +x (the hills) — PLAN §3. */
-export const spawnPoint = (): [number, number] => [-250, 0];
+/** Spawn: desert side, ~10 m short of the rock zone's safety line (the
+ *  mask-0.5 boundary, where the worm can no longer swallow) — round 7c-6,
+ *  user request: the rocks are a few steps away instead of a two-minute
+ *  walk, and the inside camera faces the new cliffs from the first frame.
+ *  The 150-250 m spec in PLAN §3 is superseded by that request. */
+export const spawnPoint = (): [number, number] => {
+  let lo = GRID_MIN;
+  let hi = GRID_MAX;
+  for (let i = 0; i < 40; i++) {
+    const mid = (lo + hi) / 2;
+    if (rockMaskAt(mid, 0) > 0.5) hi = mid;
+    else lo = mid;
+  }
+  return [lo - 10, 0];
+};
