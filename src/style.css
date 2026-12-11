@@ -1,0 +1,140 @@
+/* Day 3 — Snow Globe of Arrakis. Dark, minimal, system-ui. */
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #04060c;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: #ece5d3;
+}
+
+#scene {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+
+#scene:active {
+  cursor: grabbing;
+}
+
+/* --- controls ------------------------------------------------------- */
+
+#stepInside,
+#backX {
+  position: fixed;
+  z-index: 30;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(12, 16, 26, 0.72);
+  color: #ece5d3;
+  font: 600 0.95rem/1 system-ui, sans-serif;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: background 0.2s, border-color 0.2s;
+}
+
+#stepInside:hover,
+#backX:hover {
+  background: rgba(30, 38, 54, 0.85);
+  border-color: rgba(255, 255, 255, 0.4);
+}
+
+#stepInside {
+  bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 12px 22px;
+  border-radius: 999px;
+  letter-spacing: 0.02em;
+}
+
+#backX {
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  font-size: 1.1rem;
+  padding: 0;
+}
+
+#backX[hidden],
+#stepInside[hidden] {
+  display: none;
+}
+
+/* --- toasts ---------------------------------------------------------- */
+
+#toasts {
+  position: fixed;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+  max-width: min(80vw, 480px);
+}
+
+.toast {
+  background: rgba(12, 16, 26, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  padding: 9px 15px;
+  font-size: 0.9rem;
+  text-align: center;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity 0.3s, transform 0.3s;
+}
+
+.toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* --- mode crossfade --------------------------------------------------- */
+
+#fade {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: #04060c;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.45s ease;
+}
+
+#fade.on {
+  opacity: 1;
+  pointer-events: all;
+}
+
+/* --- fatal error overlay ---------------------------------------------- */
+
+#fatal {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #04060c;
+  color: #f3b6b6;
+  font: 0.95rem/1.5 system-ui, sans-serif;
+  white-space: pre-wrap;
+  text-align: center;
+}

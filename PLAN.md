@@ -1,6 +1,6 @@
 # PLAN — Day 3 · Snow Globe of Arrakis
 
-> Status: **finalized 2026-12-10** — all open questions answered (§7); ready for round 1 on the user's go-ahead.
+> Status: **building** — round 1 done (2026-12-10); rounds 2–9 follow §5.
 > Three flagged assumptions remain (death handling, storm timing, audio) — veto any and this plan adjusts.
 > Repo: [track-37/advent-of-slop-03-snow-globe](https://github.com/track-37/advent-of-slop-03-snow-globe) ·
 > Page: https://track-37.github.io/advent-of-slop-03-snow-globe/ ·
@@ -220,3 +220,18 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   house pattern from days 1–2, unless you say otherwise.
 - **No minimap, no markers** (falls out of the empty-world decision). Performance target: 60 fps on a
   mid-range phone.
+
+## 8. Round log
+
+- **Round 1 — skeleton (2026-12-10; built by subagent, reviewed by orchestrator).**
+  Hand-rolled WebGL foundation (`src/gl/{math,renderer,geometry,materials}.ts`), starfield
+  (`src/sky.ts`: 2000 seeded stars, additive point sprites, twinkle), glass globe + bronze pedestal +
+  placeholder sand mound (`src/globe.ts`), DOM controls/toasts/crossfade (`src/ui.ts`), fixed-substep
+  loop + mode state machine + both cameras (`src/main.ts`). Zero-dep, zero console errors in the
+  headless walkthrough (1280×720 and 390×844); step-inside/Escape round trip works.
+  Reviewer fixes: landscape orbit fit distance 3.2R → 4.75R (at 3.2R the pedestal base cropped;
+  perspective pushes the sub-axis pedestal down faster than linear maths suggests). Verified the
+  inside placeholder's fog works — its 4 px fog band at the quad edge is physically correct for a
+  1.7 m eye height; round 2's terrain + sky replaces the placeholder.
+  Process note: the first two subagent attempts for this round died silently (harness thinking-budget
+  bug, since fixed); the third completed.
