@@ -13,7 +13,9 @@ export interface UiHandlers {
 export interface Ui {
   setMode(mode: Mode): void;
   toast(message: string, ms?: number): void;
-  fade(on: boolean): void;
+  /** Crossfade overlay. `ms` overrides the 450 ms CSS transition (round 7's
+   *  worm-swallow death fade runs ~800 ms). */
+  fade(on: boolean, ms?: number): void;
 }
 
 export const initUi = (handlers: UiHandlers): Ui => {
@@ -56,7 +58,8 @@ export const initUi = (handlers: UiHandlers): Ui => {
         window.setTimeout(() => el.remove(), 300);
       }, ms);
     },
-    fade(on) {
+    fade(on, ms) {
+      if (ms !== undefined) fade.style.transitionDuration = `${ms}ms`;
       fade.classList.toggle('on', on);
     },
   };

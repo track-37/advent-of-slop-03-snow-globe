@@ -16,6 +16,10 @@
  * starting at noon) drives a sky dome with sun/moon discs, the night-gated
  * star field, and graded light direction/tint + fog/clear colour for every
  * surface; the clock keeps running in both modes.
+ * Round 7: the sandworm (`src/worm.ts`) — a 200 m segmented tube on a
+ * snake-follow spline with speed-derived undulation; reckless walking summons
+ * a chase (swallow = death → fade → respawn at spawn), a glass tap summons a
+ * spectacle; on the rocks the worm can only loom (PLAN §7 decisions 4/5).
  */
 
 import './style.css';
@@ -29,6 +33,7 @@ import { computeSky, DAY_SECONDS, SkyDome, Starfield, type SkyState } from './sk
 import { Terrain, DISH_RADIUS, GLOBE_RADIUS, rockMaskAt, spawnPoint } from './terrain';
 import { initTouchControls, isTouchDevice, type TouchControls } from './touch';
 import { initUi, type Mode, type Ui } from './ui';
+import { Worm, type WormInfo, type WormReason } from './worm';
 
 const FOV = (50 * Math.PI) / 180;
 // Near/far chosen for depth precision at globe-view distances (~4 km): with
@@ -49,7 +54,7 @@ const FOG_FAR = 2200;
 /**
  * Debug handle for headless tests and later rounds (house-approved, kept):
  * `window.arrakis = { mode, pos(), yaw, pitch, recklessSeconds(), teleport,
- * phase(), setPhase() }`.
+ * phase(), setPhase(), worm(), summonWorm(), rockMask() }`.
  * `teleport` places the player on the ground at (x, z) — the cave floor when
  * that column is inside a cave volume, else the terrain surface.
  */
@@ -62,6 +67,8 @@ export interface ArrakisDebugHandle {
   teleport(x: number, z: number): void;
   /** Direct yaw set — headless tests turn without pointer-edge clamping. */
   setYaw(y: number): void;
+  /** Direct pitch set (round 7: aim at the rearing worm). */
+  setPitch(p: number): void;
   /** Day/night phase in [0, 1): 0.5 = noon (sun at zenith), round 6. */
   phase(): number;
   /** Jump the sky clock — headless phase screenshots. */
@@ -70,6 +77,13 @@ export interface ArrakisDebugHandle {
   entrances(): { x: number; z: number; ax: number; az: number; l: number }[];
   /** Which surface wins at (x, z) for feet at y — headless geometry traces. */
   probe(x: number, z: number, y: number): { terrain: number; native: number; floor: number; inside: boolean };
+  /** Round 7: sandworm snapshot — state, head pos, speed, undulation freq,
+   *  submersion depth (headless worm tests). */
+  worm(): WormInfo;
+  /** Round 7: summon the worm headlessly ('reckless' chase / 'tap' spectacle). */
+  summonWorm(reason: WormReason): void;
+  /** Round 7: rock-zone mask at (x, z) — headless rock-safety tests. */
+  rockMask(x: number, z: number): number;
 }
 
 class App {
@@ -90,6 +104,8 @@ class App {
   private readonly player: PlayerController;
   /** Round 5: mobile twin-stick layer (inert stub on desktop). */
   private readonly touch: TouchControls;
+  /** Round 7: the sandworm (summoned by reckless walking or a glass tap). */
+  private readonly worm: Worm;
   /** Chunk vertices are already in world space: identity model matrix. */
   private readonly terrainModel: Mat4 = identity();
 
@@ -111,6 +127,11 @@ class App {
   private dragging = false;
   private lastX = 0;
   private lastY = 0;
+  /** Round 7: glass-tap detection — a quick, short pointer gesture in globe
+   *  mode counts as a tap on the glass (a drag orbits instead). */
+  private downX = 0;
+  private downY = 0;
+  private downAt = 0;
   /** Pointer lock engaged on the canvas (inside mode only; explicit flag —
    *  handlers never derive state from aria-pressed-style reads). */
   private locked = false;
@@ -152,9 +173,25 @@ class App {
     this.terrain.composeShading();
     this.terrain.mesh(gl);
     this.caveMesh = buildCaveMesh(gl, this.caves);
-    // Round 4: the walker reads the finished terrain + cave queries. The
-    // reckless hook stays unwired until round 7 (worm) — silent by design.
-    this.player = new PlayerController(this.terrain, this.caves);
+    // Round 4: the walker reads the finished terrain + cave queries. Round 7
+    // wires the reckless hook to the worm (silent stub until now, by design).
+    this.player = new PlayerController(this.terrain, this.caves, () => this.worm.summon('reckless'));
+    // Round 7: the sandworm — terrain program for its tube mesh (aPos /
+    // aNormal / aColor + graded tint + fog), world queries from the finished
+    // heightfield, and the player/mode hooks for chase + threat resolution.
+    this.worm = new Worm(gl, this.terrainProgram, this.terrain, {
+      playerPos: () => this.player.pos,
+      mode: () => this.mode,
+      onSwallow: () => {
+        // PLAN §7 flagged assumption (death handling): fade to black (~0.8 s),
+        // wake back at the spawn point; the worm submerges and despawns itself.
+        this.ui.fade(true, 800);
+        window.setTimeout(() => {
+          this.player.reset();
+          this.ui.fade(false, 450);
+        }, 850);
+      },
+    });
     const bootMs = performance.now() - bootT0;
     console.info(
       `[terrain] dish generated in ${this.terrain.stats.genMs.toFixed(1)} ms ` +
@@ -217,6 +254,9 @@ class App {
       setYaw: (y: number): void => {
         self.player.yaw = y;
       },
+      setPitch: (p: number): void => {
+        self.player.pitch = p;
+      },
       phase: (): number => self.dayPhase,
       setPhase: (p: number): void => {
         // Wrap into [0,1) so tests can jump anywhere on the cycle.
@@ -230,6 +270,9 @@ class App {
         floor: self.caves.floorAt(x, z),
         inside: self.caves.inside(x, y + 1, z),
       }),
+      worm: (): WormInfo => self.worm.info(),
+      summonWorm: (reason: WormReason): void => self.worm.summon(reason),
+      rockMask: (x: number, z: number): number => rockMaskAt(x, z),
     };
     (window as unknown as { arrakis?: ArrakisDebugHandle }).arrakis = handle;
 
@@ -298,6 +341,9 @@ class App {
       // Fixed 120 Hz substeps: the walker integrates at the same rate.
       this.player.update(dt);
     }
+    // Round 7: the worm simulates in both modes (a tap-summoned spectacle runs
+    // while the visitor watches through the glass).
+    this.worm.update(dt);
   }
 
   // --- cameras --------------------------------------------------------------
@@ -372,11 +418,21 @@ class App {
     }
 
     if (this.mode === 'globe') {
-      // Dunes opaque first (fog off outside), then pedestal + glass two-pass.
+      // Dunes opaque first (fog off outside), then the worm (seen through the
+      // glass), then pedestal + glass two-pass. The worm's drawn radius is
+      // min-pixel-inflated at this ~3.8 km camera distance (see worm.ts).
       this.drawTerrain(proj, view, eye, 0, 0);
+      // Globe view: inflate to 8 device px — at ~3.8 km a true-scale tube is
+      // sub-pixel; fatter read as a potato over the dish, and the cruise lift
+      // plus the vertical undulation (worm.ts) make the 8 px rope read as a
+      // snake silhouetted against the sky band.
+      this.worm.draw(proj, view, eye, sky, 0, 0, this.canvas.height, FOV, 8 * this.dpr);
       this.globe.draw(proj, view, eye, sky.lightDir, sky.lightTint);
     } else {
       this.drawTerrain(proj, view, eye, FOG_NEAR, FOG_FAR);
+      // Round 7: the worm draws over the dunes with the same graded light and
+      // fog; submerged parts are hidden by the terrain's depth write.
+      this.worm.draw(proj, view, eye, sky, FOG_NEAR, FOG_FAR, this.canvas.height, FOV, 10 * this.dpr);
       // Cave interiors are drawn only when the eye could actually see them
       // (round-3 spec: "drawn only when relevant"); buried rock hides them
       // from the globe view anyway, so they are skipped there entirely.
@@ -467,6 +523,9 @@ class App {
     this.dragging = true;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
+    this.downX = e.clientX;
+    this.downY = e.clientY;
+    this.downAt = performance.now();
     try {
       this.canvas.setPointerCapture(e.pointerId);
     } catch {
@@ -523,6 +582,17 @@ class App {
 
   private onPointerUp = (e: PointerEvent): void => {
     this.dragging = false;
+    // Round 7: a tap (short + short-distance, not a drag) in globe mode is a
+    // tap on the glass → the worm spectacle. Round 8 splits this 50/50 with
+    // the sandstorm; for now a tap always makes a worm.
+    if (
+      this.mode === 'globe' &&
+      !this.locked &&
+      Math.hypot(e.clientX - this.downX, e.clientY - this.downY) < 10 &&
+      performance.now() - this.downAt < 350
+    ) {
+      this.worm.summon('tap');
+    }
     try {
       this.canvas.releasePointerCapture(e.pointerId);
     } catch {

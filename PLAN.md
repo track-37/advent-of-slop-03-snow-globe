@@ -349,3 +349,27 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   haze band between terrain horizon and dome rim is filled by clear = fog = horizon colour; headless
   SwiftShader frames over 100 ms lose ~1% of the cycle to the dt clamp (formula exact; 60 fps frames
   unaffected).
+
+- **Round 7 — the sandworm (2026-12-11; built by subagent, reviewed + visibility-fixed by orchestrator).**
+  `src/worm.ts`: 200 m segmented tube (26 rings × 12 radial + caps) swept along a snake-follow spline
+  over the head's recorded path history (PATH_STEP 0.5 m, cap 240 m); kinematics per substep (cruise
+  15, burst 30, accel 4 m/s²); undulation `A(s)·sin(k·s − phase)` with A tied to body radius and
+  phase speed = 1.6·v_head (f = 0.57 Hz at cruise, 1.14 Hz at burst — measured headless); head-first
+  rise fronts for emerge/dive; state machine idle|emerging|chasing|looming|diving; threat per
+  decision 5 (swallow = fade → respawn at spawn on sand; on rocks the worm looms 10 s and cannot
+  kill); `worm()`/`summonWorm()`/`rockMask()`/`setPitch()` on the debug handle. `src/main.ts`:
+  wired into the 120 Hz step and both render passes; reckless timer → chase; quick short glass
+  gesture → tap spectacle; swallow → 800 ms fade → reset. `src/ui.ts`: fade(on, ms).
+  Orchestrator review fixes (all measured headless, not eyeballed): (1) the globe camera at ~3.8 km
+  makes a true-scale tube sub-pixel — the min-pixel inflation existed but the body still read as
+  nothing: first attempt over-inflated (22 px = a 108 m fat blob), 8 px + a 450 m cruise lift
+  (silhouetted against the sky band, clear of the rock hills) + a vertical undulation term
+  (`cruiseLift·0.045·sin(k·s − phase)`, because the ~30°-down outside camera foreshortens the
+  horizontal wave into a lump) + SPECTACLE_TURN 0.32→0.10 (47 m coils → ~150 m flowing arcs with
+  alternating direction) + a steer-home guard beyond 430 m from the dish centre + darker body
+  [0.4,0.29,0.17] with stronger banding; (2) confirmed by pixel-diff + projection maths that the
+  head lands where the diff blob is and the body moves between shots. Verified: sand chase max
+  speed 30.0, swallow → respawn drift 0.00; rock loom survived (drift 0.00) then dives; real
+  pointer tap → emerging → chasing → 30-60 s spectacle → submerge; zero console errors; regression
+  walkthrough clean. Residual: at the default 4.75R fit a 200 m worm is ~40 px on screen — the
+  spectacle reads through motion, not static frames; the inside view is the primary spectacle.
