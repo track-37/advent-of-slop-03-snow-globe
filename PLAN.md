@@ -517,3 +517,45 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   0.50 at +10 m; the boot log prints "spawn is 10 m from the rock boundary"). The inside camera's
   yaw π/2 faces the massifs from the first frame, and the worm-respawn and mode-switch resets all
   go through the same function. PLAN §3's 150-250 m spawn distance is superseded by this request.
+- **Round 7d — the Atreides ornithopter (2026-12-11; user request, orchestrator).**
+  "Make a plan to add one of those choppers, the dragonfly ones … auto take-off, basic flight
+  controls … placed halfway between the user and the nearest cliff. The user will tap to get in. It
+  won't fly out of the ball." Research first (then a question series, then this plan, approved):
+  Villeneuve's 'thopter is "muscular … a dragonfly and a helicopter" — an angular chunky hull with
+  eight slender fully-articulated wings in two pairs per side, parked with all eight tucked against
+  the hull and folded to "beetle stubs" in a dive (Herbert; the practical mockups were 10-13 m,
+  11-13 t). DNEG animated the wings in figure-eights like a bird, ~30 beats/s, with motion blur that
+  asymmetric-blinks when banking. The sound team (Mangini & Green, Oscar-nominated) built the voice
+  from beetle wings + close-mic'd cat purr + a canvas strap in a windstorm + beehive RPM, explicitly
+  NOT a helicopter; a Leicester physics paper calculates real hovering needs ~1.78 beats/s and
+  ~183 hp per wing (credited anyway; ours is arcade).
+  - **Placement** (`src/thopter.ts` `findPad`): the midpoint between the spawn and the nearest CLIFF
+    FACE — not the mask-0.5 sand line, which would put an 11 m craft ~5 m from the walker. Rings
+    outward from the spawn for the closest steep-slope rock sample; measured 62 m from spawn, 62 m
+    from the face, slope 0.07, facing the massifs. The boulder scatter excludes a 12 m pad radius;
+    the storm reseed re-seats a grounded craft (`reseat`).
+  - **Flight** (user decision: airplane-style, "w pulls upward, s dives"): auto-throttle cruise
+    20 m/s, W/S pitch clamped ±41° with auto-level, A/D banked yaw + visual roll, vertical auto
+    take-off to 18 m on boarding. The walker freezes while aboard (the reckless timer pauses with
+    it); the chase camera rides the craft with a smoothed eye and a snap on board/re-entry.
+  - **Solid cliffs in the air** (user decision): on steep ground the craft is pushed back along
+    −gradient (press/slide, never flown through, never ridden up); if it ever ends up buried over a
+    flat cap/bench (gradient ~0 can't push) it recovers to the surface (round-7c buried-trap
+    pattern); a soft floor at gear height stops a gentle skim burying the belly. Verified: 15 s of
+    flying into the wall never buries (minAlt +1.0), never inside steep ground.
+  - **Land anywhere / tap to exit** (user decisions): a nose-down descent to gear height lands on
+    any surface (sand, bench, cap, chute); level flight never lands by surprise. A centred pill
+    ("Board the thopter" within 12 m of a parked craft, "Step out" when landed) + an E key; stepping
+    out puts the walker 6 m beside the hull.
+  - **Safe passenger** (user decision): a `playerAboard()` worm hook makes the worm give up and
+    submerge instead of swallowing a boarded craft. Verified: reckless summon while aboard looms,
+    never fades.
+  - **Wings**: figure-eight (flap/sweep a quarter out of phase, feather twist reversing at the
+    stroke ends, fore/aft pairs half a beat apart, rate scaling with airspeed = the read of the
+    film's motion blur); the fold factor tucks all eight against the hull parked/landed.
+  - **Sound**: the film's organic recipe synthesized in `audio.ts` — flutter (AM noise at the flap
+    rate) + purr girth + strap wind (speed-scaled) + engine hum (pitch climbing with speed), under
+    a distance-damped master fade with a power-up sweep and a Doppler bend.
+  - Bugs hit: the first cliff test flew the craft 42 m under the surface over a flat cap (the
+    steep-slope push-back never fires where the gradient is ~0) — fixed by the buried-recovery +
+    soft floor; a concise-body arrow leaked `setTargetAtTime`'s fluent return into a `void` slot.

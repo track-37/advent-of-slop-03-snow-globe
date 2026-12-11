@@ -15,6 +15,10 @@ a five-minute sky.
   and procedural rough stone — pits, weathering and bedding partings — as you get close. The walls
   are solid; the chutes and the cave network are the ways in and out. The spawn stands ten metres
   short of the zone, cliffs in view from the first step.
+- **The ornithopter** — the dragonfly craft waits at the midpoint between the spawn and the nearest
+  cliff. Tap the pill (or press E) to board: it auto-takes-off, and W/S pitch, A/D bank (sticks on
+  mobile) fly it airplane-style under a chase camera. Land anywhere, step out when rested. The
+  cliffs are solid in the air too, and it never leaves the glass; the sandworm cannot take it.
 - **The rules of the desert** — ten seconds of reckless walking summons a sandworm. On the sand it
   swallows you (fade, and you wake back at the spawn). On the rocks it can only loom for ten seconds
   and crawl away. The sandstorm reseeds the dune field under its wall; the hills, the caves and the
@@ -34,7 +38,11 @@ browser at boot:
 - the sandworm's 200 m body: a snake-follow spline swept tube, rebuilt per frame, with a pooled
   point-sprite sand spray at the breaching head and a fading wormsign wake along its path
   (`src/worm.ts`);
-- all audio: one synthesised noise buffer plus oscillators (`src/audio.ts`), no samples;
+- the ornithopter: a hand-lofted hexagonal hull + eight cambered wings in two pairs per side drawn
+  as nine draw calls, a figure-eight wing beat and a fold-to-the-hull rest pose, an arcade
+  airplane flight model and a pad placed at the spawn→cliff midpoint (`src/thopter.ts`);
+- all audio: one synthesised noise buffer plus oscillators (`src/audio.ts`), no samples — including
+  the ornithopter's flutter/purr/strap/engine voice;
 - rendering: hand-rolled WebGL (no three.js), GLSL ES 1.00 (`src/gl/`).
 
 `public/preview.png` is a 1200×630 screenshot of the finished page (headless Chrome, noon phase,
@@ -44,16 +52,16 @@ the rock massifs and their wadi chute on the dish), approved by the author befor
 
 Built on 2026-12-11 with **OpenCode** as the agent and **Qwen 4** as the model, over a dozen rounds
 (skeleton → dunes → rocks & caves → desktop FPS → mobile sticks → sky → worm → storm → feel & ship →
-post-ship fixes, including the sandworm rework that put the worm back under the sand and the rock
-rework that gave the rock zone its cliffs and boulders).
+post-ship fixes, including the sandworm rework that put the worm back under the sand, the rock rework
+that gave the rock zone its cliffs and boulders, and the ornithopter that lets you fly between them).
 Several rounds were delegated to OpenCode subagents and reviewed round-by-round by the orchestrating
 session; the living spec is `PLAN.md`, which records every round, decision and bug.
 
 Tokens used by the build session (from the OpenCode session database, as of its final push):
 ≈10.0M input / ≈129K output / ≈302K reasoning / ≈58.9M cache-read. The post-ship session that
-carried the sandworm rework and the rock rework (2026-12-11): ≈3.0M input / ≈120K output /
-≈188K reasoning / ≈40.2M cache-read, plus ≈119K / ≈9K / ≈6K / ≈0.9M for the rock-rework
-reconnaissance subagent.
+carried the sandworm rework, the rock rework and the ornithopter (2026-12-11): ≈3.1M input /
+≈182K output / ≈282K reasoning / ≈72.1M cache-read, plus ≈119K / ≈9K / ≈6K / ≈0.9M for the
+rock-rework reconnaissance subagent.
 
 ## Commands
 
