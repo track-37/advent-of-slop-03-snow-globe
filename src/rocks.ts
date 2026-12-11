@@ -137,11 +137,18 @@ export class BoulderField {
   private readonly hash = new Map<number, number[]>();
   private meshRef: Mesh | null = null;
 
-  constructor(terrain: Terrain, entrances: readonly Entrance[]) {
+  constructor(
+    terrain: Terrain,
+    entrances: readonly Entrance[],
+    /** Round 7d: the ornithopter's pad — no debris may spawn on the craft. */
+    exclude?: { x: number; z: number; r: number },
+  ) {
     const rand = mulberry32(WORLD_SEED + 401);
     const placed: Boulder[] = [];
     const hyp = (x: number, z: number): boolean =>
-      Math.hypot(x, z) < 520 && !nearEntrance(entrances, x, z, 20);
+      Math.hypot(x, z) < 520 &&
+      !nearEntrance(entrances, x, z, 20) &&
+      (exclude === undefined || Math.hypot(x - exclude.x, z - exclude.z) > exclude.r);
 
     // Talus: rings around each massif foot, on the apron/bench-edge slopes.
     // The ring is simple-radial while the footprint is warped, so the slope

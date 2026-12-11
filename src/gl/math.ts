@@ -84,6 +84,26 @@ export const rotateY = (rad: number): Mat4 => {
   return m;
 };
 
+/** Round 7d: rotate about X (the ornithopter's pitch / wing-feather axis). */
+export const rotateX = (rad: number): Mat4 => {
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const m = identity();
+  m[5] = c; m[6] = s;
+  m[9] = -s; m[10] = c;
+  return m;
+};
+
+/** Round 7d: rotate about Z (the ornithopter's flap / bank axis; +X → +Y). */
+export const rotateZ = (rad: number): Mat4 => {
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const m = identity();
+  m[0] = c; m[1] = s;
+  m[4] = -s; m[5] = c;
+  return m;
+};
+
 /** Compose translate * rotateY * scale, the order model matrices want. */
 export const trs = (
   tx: number, ty: number, tz: number,

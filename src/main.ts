@@ -24,6 +24,10 @@
  * and a storm that rolls in from a random azimuth, reseeds the dune field at
  * its peak (`terrain.reseedDunes`, rock side untouched) and clears; the
  * atmosphere grades to dust while it blows (PLAN §5 item 8).
+ * Round 7d: the Atreides ornithopter (`src/thopter.ts`) — a dragonfly-winged
+ * craft parked at the midpoint between the spawn and the nearest cliff face;
+ * board it (tap/pill), it auto-takes-off, and WASD/sticks fly it airplane-style
+ * (W pulls up, S dives, A/D bank) under a chase camera while the walker waits.
  */
 
 import './style.css';
@@ -37,6 +41,7 @@ import { PlayerController } from './player';
 import { BoulderField, setBoulderField } from './rocks';
 import { computeSky, DAY_SECONDS, SkyDome, Starfield, type SkyState } from './sky';
 import { Terrain, DISH_RADIUS, GLOBE_RADIUS, MASSIFS, rockMaskAt, spawnPoint } from './terrain';
+import { findPad, Ornithopter, type ThopterInfo } from './thopter';
 import { initTouchControls, isTouchDevice, type TouchControls } from './touch';
 import { initUi, type Mode, type Ui } from './ui';
 import { Worm, type WormInfo, type WormReason } from './worm';
@@ -128,6 +133,14 @@ export interface ArrakisDebugHandle {
   summonStorm(): void;
   /** Round 8: run the exact 50/50 glass-tap handler headlessly. */
   glassTap(): void;
+  /** Round 7d: ornithopter snapshot (state, pos, speed, attitude, alt). */
+  thopter(): ThopterInfo;
+  /** Round 7d: board the parked craft headlessly (auto take-off follows). */
+  boardThopter(): void;
+  /** Round 7d: set the flight axes headlessly (pitch, yaw in [-1, 1]). */
+  thopterInput(pitch: number, yaw: number): void;
+  /** Round 7d: the parking place (pad + the cliff face it faces). */
+  thopterPad(): { x: number; z: number; heading: number; cliffX: number; cliffZ: number };
 }
 
 class App {
@@ -147,6 +160,11 @@ class App {
   /** Round 7c: the boulder/talus scatter (solid stone; the walker pushes out). */
   private readonly boulders: BoulderField;
   private readonly bouldersMesh: Mesh;
+  /** Round 7d: the Atreides ornithopter (parks between spawn and the cliffs). */
+  private readonly thopter: Ornithopter;
+  /** Round 7d: chase-camera eye (smoothed) + a snap flag for board/re-entry. */
+  private camEye: Vec3 = [0, 0, 0];
+  private camSnap = true;
   /** Round 4: the first-person walker (inside mode only). */
   private readonly player: PlayerController;
   /** Round 5: mobile twin-stick layer (inert stub on desktop). */
@@ -266,10 +284,19 @@ class App {
     this.terrain.composeShading();
     this.terrain.mesh(gl);
     this.caveMesh = buildCaveMesh(gl, this.caves);
-    // Round 7c: angular boulders on the talus, benches and sand margins.
-    this.boulders = new BoulderField(this.terrain, this.caves.entrances);
+    // Round 7d: the ornithopter's pad — the midpoint between the spawn and the
+    // nearest cliff face (findPad scans for the closest steep rock sample).
+    const pad = findPad(this.terrain);
+    // Round 7c: angular boulders on the talus, benches and sand margins —
+    // excluding the thopter pad so no debris spawns on the parked craft.
+    this.boulders = new BoulderField(this.terrain, this.caves.entrances, {
+      x: pad.x,
+      z: pad.z,
+      r: 12,
+    });
     this.bouldersMesh = this.boulders.mesh(gl);
     setBoulderField(this.boulders);
+    this.thopter = new Ornithopter(gl, this.terrain, pad);
     // Round 4: the walker reads the finished terrain + cave queries. Round 7
     // wires the reckless hook to the worm (silent stub until now, by design).
     this.player = new PlayerController(this.terrain, this.caves, () => this.worm.summon('reckless'));
@@ -313,6 +340,15 @@ class App {
       }
       console.info(`[world] spawn is ${(hi - sx).toFixed(0)} m from the rock boundary`);
     }
+    // Round 7d: the thopter's parking place (midpoint spawn → nearest cliff).
+    {
+      const dSpawn = Math.hypot(pad.x - spawnPoint()[0], pad.z - spawnPoint()[1]);
+      const dCliff = Math.hypot(pad.cliffX - pad.x, pad.cliffZ - pad.z);
+      console.info(
+        `[thopter] pad at (${pad.x.toFixed(0)}, ${pad.z.toFixed(0)}): ` +
+        `${dSpawn.toFixed(0)} m from spawn, ${dCliff.toFixed(0)} m from the nearest cliff face`,
+      );
+    }
 
     this.ui = initUi({
       onStepInside: () => this.switchMode('inside'),
@@ -327,9 +363,19 @@ class App {
     // uses — setStick/look/jump. On desktop this is an inert stub (no DOM,
     // no listeners), so pointer lock and WASD stay exactly as they were.
     this.touch = initTouchControls({
-      onMove: (x, y) => this.player.setStick(x, y),
-      onLook: (dx, dy) => this.player.look(dx, dy),
-      onJump: () => this.player.jump(),
+      onMove: (x, y) => {
+        // Round 7d: the left stick flies the craft while aboard (up = pull
+        // up, right = bank right); on foot it walks the walker, as always.
+        if (this.thopter.state !== 'parked') this.thopter.setStick(x, y);
+        else this.player.setStick(x, y);
+      },
+      onLook: (dx, dy) => {
+        if (this.thopter.state === 'parked') this.player.look(dx, dy);
+        // Chunk 2: the right stick orbits the chase camera while aboard.
+      },
+      onJump: () => {
+        if (this.thopter.state === 'parked') this.player.jump();
+      },
     });
 
     this.bindInput();
@@ -387,10 +433,48 @@ class App {
       }),
       summonStorm: (): void => self.summonStorm(),
       glassTap: (): void => self.glassTap(),
+      thopter: (): ThopterInfo => self.thopter.info(),
+      boardThopter: (): void => self.boardThopter(),
+      thopterInput: (pitch: number, yaw: number): void => self.thopter.setInput(pitch, yaw),
+      thopterPad: () => {
+        const p = self.thopter.padInfo();
+        return { x: p.x, z: p.z, heading: p.heading, cliffX: p.cliffX, cliffZ: p.cliffZ };
+      },
     };
     (window as unknown as { arrakis?: ArrakisDebugHandle }).arrakis = handle;
 
     requestAnimationFrame(this.frame);
+  }
+
+  // --- round 7d: the ornithopter ------------------------------------------
+
+  /**
+   * Board the parked craft: the walker freezes (the reckless timer pauses
+   * with it), the chase camera snaps in, and the craft runs its vertical auto
+   * take-off. Chunk 2 adds the pill/tap UI; the debug handle drives this now.
+   */
+  private boardThopter(): void {
+    if (this.thopter.state !== 'parked' || this.fading) return;
+    this.thopter.board();
+    this.player.clearKeys();
+    this.touch.clear();
+    this.camSnap = true;
+    this.ui.toast('W pulls up, S dives — A/D bank. Land anywhere; step out when rested.');
+  }
+
+  /** Step out of a landed craft: the walker appears on the ground beside it. */
+  private disembarkThopter(): void {
+    if (this.thopter.state !== 'landed') return;
+    const t = this.thopter;
+    // Right of the craft = (cos h, 0, sin h); stand 6 m off the hull.
+    const rx = Math.cos(t.heading) * 6;
+    const rz = Math.sin(t.heading) * 6;
+    t.disembark();
+    this.player.teleport(t.pos[0] + rx, t.pos[2] + rz);
+    this.player.yaw = t.heading;
+    this.player.pitch = 0.1;
+    this.camSnap = true;
+    this.ui.toast('The thopter waits where it landed.');
   }
 
   // --- mode switching -----------------------------------------------------
@@ -401,6 +485,9 @@ class App {
     // Round 5 house rule: no stuck stick the moment the mode starts changing
     // (covers the X button, Esc and the pointer-lock release path alike).
     this.touch.clear();
+    // Round 7d house rule: no stuck flight axes either (and a craft already
+    // airborne keeps flying unmanned while the visitor watches through glass).
+    this.thopter.clearInput();
     // Leaving the inside view: give the pointer back (the browser fired the
     // lock release for Esc; this covers the X button / programmatic exit).
     if (next === 'globe' && document.pointerLockElement === this.canvas) {
@@ -412,14 +499,28 @@ class App {
       this.ui.setMode(next);
       this.touch.setMode(next);
       if (next === 'inside') {
-        // PLAN §3: spawn in the desert facing the rocky hills, so the caves
-        // are reachable on foot.
-        this.player.reset();
-        this.ui.toast(
-          isTouchDevice()
-            ? 'Left stick walks, right stick looks — tap JUMP to hop. ✕ steps back out.'
-            : 'Click the canvas to look around — WASD to walk, Space to jump, Esc to step back out.',
-        );
+        // Round 7d: re-entering while aboard keeps the pilot aboard (the craft
+        // kept flying); only a grounded visit resets the walker to the spawn.
+        if (this.thopter.state === 'parked') {
+          // PLAN §3: spawn in the desert facing the rocky hills, so the caves
+          // are reachable on foot.
+          this.player.reset();
+        }
+        this.camSnap = this.thopter.state !== 'parked';
+        if (this.thopter.state !== 'parked') {
+          // Round 7d: re-entered mid-flight — the craft is still yours.
+          this.ui.toast(
+            isTouchDevice()
+              ? 'Left stick flies, right stick looks. ✕ steps back out.'
+              : 'You are still aboard — W/S pitch, A/D bank. Esc steps back out.',
+          );
+        } else {
+          this.ui.toast(
+            isTouchDevice()
+              ? 'Left stick walks, right stick looks — tap JUMP to hop. ✕ steps back out.'
+              : 'Click the canvas to look around — WASD to walk, Space to jump, Esc to step back out.',
+          );
+        }
       }
       this.ui.fade(false);
       this.fading = false;
@@ -451,9 +552,16 @@ class App {
     if (this.mode === 'globe' && !this.dragging) {
       this.yaw += 0.045 * dt;
     }
-    if (this.mode === 'inside') {
-      // Fixed 120 Hz substeps: the walker integrates at the same rate.
+    if (this.mode === 'inside' && this.thopter.state === 'parked') {
+      // Fixed 120 Hz substeps: the walker integrates at the same rate. While
+      // aboard (round 7d) the walker is frozen — the reckless timer pauses
+      // with it — and the craft takes the substep instead.
       this.player.update(dt);
+    }
+    // Round 7d: the craft simulates in both modes (an airborne thopter keeps
+    // flying while the visitor watches through the glass), like the worm.
+    if (this.thopter.state !== 'parked') {
+      this.thopter.update(dt);
     }
     // Round 7: the worm simulates in both modes (a tap-summoned spectacle runs
     // while the visitor watches through the glass).
@@ -481,6 +589,9 @@ class App {
       // Round 7c: the boulder field is seed-independent; re-seat it on the
       // regenerated surface so nothing floats or buries itself.
       this.boulders.replant(this.terrain);
+      // Round 7d: a grounded thopter re-seats on the new surface too (an
+      // airborne one is already above the dunes and keeps flying).
+      this.thopter.reseat();
       if (this.mode === 'inside') {
         // Ride the new surface instead of popping: re-plant the feet at the
         // same (x, z) on the regenerated field.
@@ -570,13 +681,46 @@ class App {
     return { view: lookAt(eye, add(eye, forward), [0, 1, 0]), eye };
   }
 
+  /**
+   * Round 7d: the chase camera while aboard — behind and above the craft,
+   * looking past the nose. The eye eases toward its target so take-off and
+   * hard banks read as one smooth move; `camSnap` jumps straight there
+   * (boarding, mode re-entry, stepping out).
+   */
+  private thopterCamera(): { view: Mat4; eye: Vec3 } {
+    const t = this.thopter;
+    const cp = Math.cos(t.pitch);
+    const f: Vec3 = [Math.sin(t.heading) * cp, Math.sin(t.pitch), -Math.cos(t.heading) * cp];
+    const desired: Vec3 = [t.pos[0] - f[0] * 17, t.pos[1] + 6, t.pos[2] - f[2] * 17];
+    if (this.camSnap) {
+      this.camEye = desired;
+      this.camSnap = false;
+    } else {
+      const k = 0.16;
+      this.camEye = [
+        this.camEye[0] + (desired[0] - this.camEye[0]) * k,
+        this.camEye[1] + (desired[1] - this.camEye[1]) * k,
+        this.camEye[2] + (desired[2] - this.camEye[2]) * k,
+      ];
+    }
+    const target: Vec3 = [t.pos[0] + f[0] * 12, t.pos[1] + f[1] * 12 + 1.5, t.pos[2] + f[2] * 12];
+    return { view: lookAt(this.camEye, target, [0, 1, 0]), eye: this.camEye };
+  }
+
   // --- rendering ------------------------------------------------------------
 
   private render(): void {
     const gl = this.gl;
     const aspect = this.canvas.width / Math.max(1, this.canvas.height);
     const proj = perspective(FOV, aspect, NEAR, FAR);
-    const { view, eye } = this.mode === 'globe' ? this.globeCamera() : this.insideCamera();
+    // Round 7d: aboard (takeoff/flying/landed) the chase camera rides the
+    // craft; on foot the inside camera rides the walker, as it always has.
+    const { view, eye } =
+      this.mode === 'globe'
+        ? this.globeCamera()
+        : this.thopter.state === 'parked'
+          ? this.insideCamera()
+          : this.thopterCamera();
 
     // Round 6: grade the sky for this frame's phase. The horizon colour is
     // the clear colour AND the fog colour, so the dune horizon melts into the
@@ -662,6 +806,12 @@ class App {
       const fogFar = FOG_FAR * (1 - 0.72 * s);
       this.drawTerrain(proj, view, eye, FOG_NEAR, fogFar);
       this.drawBoulders(proj, view, eye, FOG_NEAR, fogFar);
+      // Round 7d: the ornithopter (parked on its pad or airborne) under the
+      // same graded light and fog; nine draw calls, culling off.
+      this.thopter.draw(
+        gl, this.terrainProgram, proj, view, eye,
+        sky.lightTint, sky.lightDir, this.fogCol, FOG_NEAR, fogFar,
+      );
       // Round 7: the worm draws over the dunes with the same graded light and
       // fog; submerged parts are hidden by the terrain's depth write.
       this.worm.draw(proj, view, eye, sky, FOG_NEAR, fogFar, this.canvas.height, FOV, 10 * this.dpr);
@@ -908,6 +1058,19 @@ class App {
       return;
     }
     if (this.mode !== 'inside') return;
+    // Round 7d: while aboard, WASD/arrows fly the craft (W pulls up, S dives,
+    // A/D bank); Space is inert in the air.
+    if (this.thopter.state !== 'parked') {
+      if (e.key === ' ') {
+        e.preventDefault();
+        return;
+      }
+      if (e.key.startsWith('Arrow')) {
+        e.preventDefault();
+      }
+      this.thopter.keyDown(e.key);
+      return;
+    }
     if (e.key === ' ') {
       // Space = jump; keep the page from scrolling / re-focusing the button.
       e.preventDefault();
@@ -921,6 +1084,10 @@ class App {
   };
 
   private onKeyUp = (e: KeyboardEvent): void => {
+    if (this.thopter.state !== 'parked') {
+      this.thopter.keyUp(e.key);
+      return;
+    }
     this.player.keyUp(e.key);
   };
 
@@ -928,6 +1095,8 @@ class App {
     this.player.clearKeys();
     // Round 5: same house rule for the sticks — no stuck input after alt-tab.
     this.touch.clear();
+    // Round 7d: and for the flight axes (no stuck-W after an alt-tab mid-bank).
+    this.thopter.clearInput();
   };
 
   // --- resize -------------------------------------------------------------------
