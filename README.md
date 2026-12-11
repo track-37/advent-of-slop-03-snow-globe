@@ -1,32 +1,51 @@
-# My Advent of AI Slop entry
+# Snow Globe of Arrakis
 
-A template for [Advent of AI Slop](https://advent-of-slop.quesma.com): one small web page a day, 1 to 24 December
-2026, built with any AI tool and published on your own GitHub Pages. One copy of this template per day.
+Day 3 of [Advent of AI Slop](https://advent-of-slop.quesma.com/day/3/): a snow globe one mile across,
+with the Dune desert of Arrakis sealed inside the glass. Tap the glass and the desert answers — a
+sandworm arcs through the dish or a sandstorm rolls in and settles into brand-new dunes — or step
+inside and walk the dunes alone under a five-minute sky.
 
-1. **Use this template** (the green button above) to make your own copy. Owner: you. Visibility: public. Name: the
-   one shown behind the day's door, such as `advent-of-slop-01-living-fishtank`.
-2. Switch on publishing, as below.
-3. Tell your coding agent what you want to build, and give it the instructions shown next to the day's idea.
+- **Globe view** — drag to orbit, wheel to zoom, tap the glass for the 50/50 worm-or-storm.
+- **Inside** — desktop: click to look, WASD to walk, Space to jump, Esc/✕ to step back out;
+  mobile: twin light-grey joysticks + JUMP. Walk the dunes, climb the rocky hills, find the cave
+  mouths (two, on foot both ways), and watch the day cycle from noon through dusk to a starry night.
+- **The rules of the desert** — ten seconds of reckless walking summons a sandworm. On the sand it
+  swallows you (fade, and you wake back at the spawn). On the rocks it can only loom for ten seconds
+  and crawl away. The sandstorm reseeds the dune field under its wall; the hills, the caves and the
+  paths never move.
 
-## Publishing
+## Sources
 
-Every push to `main` publishes the page at `https://<you>.github.io/<repository>/`. GitHub needs it switched on
-once per repository:
+None — the entry has no external data, pictures, sounds or fonts. Everything is generated in the
+browser at boot:
 
-- **Settings > Pages > Source: GitHub Actions**
-- or, with the GitHub CLI: `gh api -X POST "repos/{owner}/{repo}/pages" -f build_type=workflow`
+- terrain, dunes, rock hills and caves: seeded value-noise fBm / ridged multifractal over a
+  369×369 heightfield (`src/terrain.ts`, `src/caves.ts`);
+- sky, sun/moon discs and the procedural star field: `src/sky.ts`;
+- the sandworm's 200 m body: a snake-follow spline swept tube, rebuilt per frame (`src/worm.ts`);
+- all audio: one synthesised noise buffer plus oscillators (`src/audio.ts`), no samples;
+- rendering: hand-rolled WebGL (no three.js), GLSL ES 1.00 (`src/gl/`).
 
-If a "Publish" run failed before that, open it in the **Actions** tab and press **Re-run all jobs**.
+`public/preview.png` is a 1200×630 screenshot of the finished page (headless Chrome, night phase,
+camera zoomed two notches), approved by the author before shipping.
 
-## More
+## How it was made
 
-Step by step, from no GitHub account at all: [how to start](https://advent-of-slop.quesma.com/start/).
+Built on 2026-12-11 with **OpenCode** as the agent and **Qwen 4** as the model, over nine rounds
+(skeleton → dunes → rocks & caves → desktop FPS → mobile sticks → sky → worm → storm → feel & ship).
+Several rounds were delegated to OpenCode subagents and reviewed round-by-round by the orchestrating
+session; the living spec is `PLAN.md`, which records every round, decision and bug.
 
-It is Vite and TypeScript with pnpm, and a workflow that publishes every push to `main`. What you build is yours
-to choose. Details for you and your agent: [AGENTS.md](AGENTS.md).
+Tokens used by the session (as of the final push, from the OpenCode session database):
+≈10.0M input / ≈129K output / ≈302K reasoning / ≈58.9M cache-read.
+
+## Commands
 
 ```sh
 pnpm install
 pnpm dev      # http://localhost:5173/
-pnpm build
+pnpm build    # typecheck + build; must pass before every push
 ```
+
+Published on every push to `main` at
+`https://track-37.github.io/advent-of-slop-03-snow-globe/`.

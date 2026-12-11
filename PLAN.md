@@ -395,3 +395,15 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   morph kept the feet on the ground (gap 0.00 m); regression walkthrough and the round-7 worm
   suite clean; zero console errors; screenshots inspected (globe peak = dish swallowed by
   dust; inside = haze + wall front; clear reveals the new dune field).
+
+- **Round 9 — feel & ship (2026-12-11; orchestrator).** `src/audio.ts`: the WebAudio feel layer —
+  context wakes on the first gesture (pointerdown/keydown); one shared pink-ish noise buffer; a wind
+  bed (lowpass + gust LFO, louder inside), a storm howl (bandpass + LFO, gain = storm intensity), a
+  worm rumble (detuned 27/41.3 Hz sines under a tremolo, gain = proximity 1−d/250 while surfaced),
+  footsteps (0.13 s lowpassed noise ticks every 0.8 m walked) and a roar (sawtooth swell + crackle)
+  on the worm's idle→active transition. `src/main.ts` drives levels per frame and the footstep
+  accumulator from the player's travelled distance. `public/preview.png`: the approved 1200×630
+  night-zoom card (headless screenshot, night phase, two wheel notches; user-approved before
+  promotion). README rewritten: sources (none — everything procedural), how-it-was-made (OpenCode +
+  Qwen 4, nine rounds, subagents reviewed round-by-round), tokens. Verified: regression walkthrough
+  and the round-7 worm suite with audio wired, zero console errors (headless AudioContext clean).

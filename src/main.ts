@@ -27,6 +27,7 @@
  */
 
 import './style.css';
+import { audio } from './audio';
 import { createGL, Mesh, Program, type GL, type MeshAttrib } from './gl/renderer';
 import { createCaveProgram, createGlassProgram, createSurfaceProgram, createTerrainProgram } from './gl/materials';
 import { add, identity, lookAt, perspective, trs, type Mat4, type Vec3 } from './gl/math';
@@ -181,6 +182,12 @@ class App {
   private lastFrame = -1;
   private accumulator = 0;
   private dpr = 1;
+  /** Round 9: footstep accumulator (metres walked since the last step tick). */
+  private stepAcc = 0;
+  private lastPx = 0;
+  private lastPz = 0;
+  /** Round 9: previous worm state, for the emergence roar transition. */
+  private prevWorm: WormInfo['state'] = 'idle';
 
   constructor() {
     const app = document.querySelector<HTMLElement>('#app');
@@ -555,6 +562,28 @@ class App {
       this.hazeEl.style.background =
         `linear-gradient(${deg}deg, rgba(206,168,116,0.92), rgba(206,168,116,0.5) 42%, rgba(206,168,116,0) 78%)`;
     }
+    // Round 9: the audio feel layer — wind/howl/rumble levels, footsteps by
+    // distance walked, and the roar on the worm's emergence transition.
+    const wi = this.worm.info();
+    let prox = 0;
+    if (this.mode === 'inside' && wi.state !== 'idle' && wi.depth < 0.6) {
+      const d = Math.hypot(wi.pos[0] - this.player.pos[0], wi.pos[2] - this.player.pos[2]);
+      prox = Math.max(0, 1 - d / 250);
+    }
+    audio.setLevels({ storm: this.stormF, inside: this.mode === 'inside', worm: prox });
+    if (this.mode === 'inside') {
+      const p = this.player.pos;
+      this.stepAcc += Math.hypot(p[0] - this.lastPx, p[2] - this.lastPz);
+      this.lastPx = p[0];
+      this.lastPz = p[2];
+      if (this.stepAcc > 0.8) {
+        this.stepAcc = 0;
+        audio.step();
+      }
+    }
+    if (wi.state !== 'idle' && this.prevWorm === 'idle') audio.roar();
+    this.prevWorm = wi.state;
+
     gl.clearColor(horizon[0], horizon[1], horizon[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
@@ -704,6 +733,8 @@ class App {
   }
 
   private onPointerDown = (e: PointerEvent): void => {
+    // Round 9: the first gesture wakes the WebAudio context (house rule).
+    audio.wake();
     // Round 5: on touch devices in inside mode the twin-stick layer owns
     // every pointer (sticks + jump button); drag-look and pointer lock stay
     // desktop-only. Globe mode keeps the orbit drag on touch too.
@@ -801,6 +832,8 @@ class App {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
+    // Round 9: keyboard is a gesture too — wake the audio context.
+    audio.wake();
     // Esc back to the globe (kept from round 1: the browser releases the
     // pointer lock on Esc too, and the lock-change handler covers the case
     // where the keydown itself is swallowed).
