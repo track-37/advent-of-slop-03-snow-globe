@@ -36,6 +36,17 @@ class Synth {
   private gustLfo: OscillatorNode | null = null;
   private howlLfo: OscillatorNode | null = null;
   private woken = false;
+  // Round 7d: the ornithopter voice (the film sound team's organic recipe,
+  // synthesized): master fade + beetle-wing flutter (AM noise) + cat-purr
+  // girth + canvas-strap wind + beehive-RPM engine hum.
+  private thMaster: GainNode | null = null;
+  private thFlutter: GainNode | null = null;
+  private thFlutterLfo: OscillatorNode | null = null;
+  private thPurr: GainNode | null = null;
+  private thStrap: GainNode | null = null;
+  private thEngine: GainNode | null = null;
+  private readonly thEngOsc: OscillatorNode[] = [];
+  private thStarted = false;
 
   /** Create/resume the context; safe to call on every gesture. */
   wake(): void {
@@ -108,10 +119,54 @@ class Synth {
     this.howlLfo.connect(howlDepth);
     howlDepth.connect(this.howl.filter.frequency);
     this.howlLfo.start();
+
+    // Round 7d: the ornithopter voice, built once under its own master fade.
+    // Flutter = band-passed noise pulsed by an LFO at the flap rate (the
+    // beetle wings); purr = detuned lows (the cat); strap = high-passed noise
+    // scaled by speed (the canvas in the windstorm); engine = detuned saws
+    // under a lowpass whose pitch climbs with speed (the beehive RPM).
+    const tm = ctx.createGain();
+    tm.gain.value = 0;
+    tm.connect(this.master);
+    this.thMaster = tm;
+    this.thFlutter = this.bed(480, 'bandpass', 1.6, tm).gain;
+    this.thFlutterLfo = ctx.createOscillator();
+    this.thFlutterLfo.frequency.value = 2.2;
+    const flutterDepth = ctx.createGain();
+    flutterDepth.gain.value = 0.16;
+    this.thFlutterLfo.connect(flutterDepth);
+    flutterDepth.connect(this.thFlutter.gain);
+    this.thFlutterLfo.start();
+    this.thPurr = ctx.createGain();
+    this.thPurr.gain.value = 0.4;
+    this.thPurr.connect(tm);
+    for (const f of [52, 79.3]) {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = f;
+      o.connect(this.thPurr);
+      o.start();
+    }
+    this.thStrap = this.bed(2400, 'highpass', 0.7, tm).gain;
+    this.thEngine = ctx.createGain();
+    this.thEngine.gain.value = 0;
+    this.thEngine.connect(tm);
+    const engLp = ctx.createBiquadFilter();
+    engLp.type = 'lowpass';
+    engLp.frequency.value = 420;
+    engLp.connect(this.thEngine);
+    for (const f of [96, 96.8]) {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.value = f;
+      o.connect(engLp);
+      o.start();
+      this.thEngOsc.push(o);
+    }
     this.woken = true;
   }
 
-  private bed(freq: number, type: BiquadFilterType, q: number): NoiseBed {
+  private bed(freq: number, type: BiquadFilterType, q: number, target?: AudioNode): NoiseBed {
     const ctx = this.ctx;
     const master = this.master;
     const noise = this.noise;
@@ -127,7 +182,7 @@ class Synth {
     gain.gain.value = 0;
     src.connect(filter);
     filter.connect(gain);
-    gain.connect(master);
+    gain.connect(target ?? master);
     src.start();
     return { gain, filter };
   }
@@ -208,6 +263,48 @@ class Synth {
     cg.connect(g);
     src.start(t, Math.random());
     src.stop(t + 1);
+  }
+
+  /**
+   * Round 7d: drive the ornithopter voice. `on` fades the whole voice in/out
+   * (the first `on` fires the power-up sweep); `dist` damps it with distance,
+   * `speed` scales the strap wind and engine hum, `flapHz` sets the flutter's
+   * beat, and `doppler` (−1..1, + = closing on the listener) bends the pitch.
+   */
+  thopter(on: boolean, dist: number, speed: number, flapHz: number, doppler: number): void {
+    const ctx = this.ctx;
+    const master = this.master;
+    if (ctx === null || master === null || this.thMaster === null) return;
+    const t = ctx.currentTime;
+    const ramp = (p: AudioParam, v: number, tc: number): void => {
+      p.setTargetAtTime(v, t, tc);
+    };
+    if (on && !this.thStarted) {
+      this.thStarted = true;
+      // The power-up (the sound team's Chevy-Volt-ish start): a rising sweep.
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.setValueAtTime(58, t);
+      o.frequency.exponentialRampToValueAtTime(190, t + 0.55);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.22, t + 0.12);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.7);
+      o.connect(g);
+      g.connect(master);
+      o.start(t);
+      o.stop(t + 0.75);
+    }
+    if (!on) this.thStarted = false;
+    const distGain = on ? Math.pow(Math.max(0, 1 - dist / 320), 1.6) : 0;
+    ramp(this.thMaster.gain, distGain * 0.9, 0.25);
+    const sp = Math.min(1, speed / 20);
+    const det = 1 + doppler * 0.06;
+    if (this.thFlutterLfo !== null) ramp(this.thFlutterLfo.frequency, flapHz * det, 0.1);
+    if (this.thFlutter !== null) ramp(this.thFlutter.gain, 0.2 + 0.1 * sp, 0.15);
+    if (this.thStrap !== null) ramp(this.thStrap.gain, 0.28 * sp * sp, 0.15);
+    if (this.thEngine !== null) ramp(this.thEngine.gain, 0.22 * (0.3 + 0.7 * sp), 0.15);
+    for (const o of this.thEngOsc) ramp(o.frequency, (88 + 60 * sp) * det, 0.1);
   }
 
   get wokenOk(): boolean {

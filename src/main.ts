@@ -793,6 +793,25 @@ class App {
     }
     if (wi.state !== 'idle' && this.prevWorm === 'idle') audio.roar();
     this.prevWorm = wi.state;
+    // Round 7d: the ornithopter voice — distance-damped flutter/purr/strap/
+    // engine while aboard, with a closing-on-the-listener Doppler bend.
+    {
+      const info = this.thopter.info();
+      const aboard = this.thopter.state !== 'parked';
+      const cp = Math.cos(info.pitch);
+      const fwd: Vec3 = [
+        Math.sin(info.heading) * cp,
+        Math.sin(info.pitch),
+        -Math.cos(info.heading) * cp,
+      ];
+      const dx = eye[0] - info.pos[0];
+      const dy = eye[1] - info.pos[1];
+      const dz = eye[2] - info.pos[2];
+      const tl = Math.hypot(dx, dy, dz) || 1;
+      const doppler = (dx * fwd[0] + dy * fwd[1] + dz * fwd[2]) / tl;
+      const flapHz = (7 + info.speed * 0.35) / (2 * Math.PI);
+      audio.thopter(aboard, tl, info.speed, flapHz, doppler);
+    }
 
     gl.clearColor(horizon[0], horizon[1], horizon[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);

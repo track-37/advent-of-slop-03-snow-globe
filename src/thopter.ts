@@ -427,9 +427,10 @@ export class Ornithopter {
   private dbg = false;
   /** Take-off bookkeeping: the ground height under the pad. */
   private readonly padGround: number;
-  /** Wing animation clock + fold factor (round 7d chunk 3 drives these). */
+  /** Wing animation clock + fold factor (1 = tucked against the hull, the
+   *  film's parked pose; 0 = spread and beating). */
   private wingPhase = 0;
-  private fold = 0;
+  private fold = 1;
 
   constructor(gl: GL, terrain: Terrain, pad: ThopterPad) {
     this.terrain = terrain;
@@ -519,6 +520,12 @@ export class Ornithopter {
   /** One fixed substep (main.ts runs the existing 120 Hz loop). */
   update(dt: number): void {
     if (this.state === 'parked') return;
+    // Round 7d chunk 3: the wing clock runs whenever the craft is awake; the
+    // fold eases toward tucked (landed) or spread (takeoff/flying). Parked
+    // stays folded (the film's rest pose) and returns above.
+    this.wingPhase += dt * (7 + this.speed * 0.35);
+    const foldTarget = this.state === 'landed' ? 1 : 0;
+    this.fold += (foldTarget - this.fold) * Math.min(1, dt * 2.5);
     const [pin, yin] = this.axes();
 
     if (this.state === 'takeoff') {
@@ -561,9 +568,6 @@ export class Ornithopter {
     this.pos[0] += f[0] * this.speed * dt;
     this.pos[1] += f[1] * this.speed * dt;
     this.pos[2] += f[2] * this.speed * dt;
-
-    // Wing clock (chunk 3 animates the figure-eight from this).
-    this.wingPhase += dt * (6 + this.speed * 0.25);
 
     // "Won't fly out of the ball": horizontal clamp + the ceiling.
     const r = Math.hypot(this.pos[0], this.pos[2]);
@@ -696,21 +700,27 @@ export class Ornithopter {
 
   /**
    * One wing's local matrix: root translate, then flap (about the span axis),
-   * sweep (fore/aft) and feather (twist), mirrored for the left side. Chunk 1
-   * holds a static staggered pose; chunk 3 drives `fold` and the figure-eight
-   * phases from `wingPhase`.
+   * sweep (fore/aft) and feather (twist), mirrored for the left side.
+   *
+   * Round 7d chunk 3 — the figure-eight (DNEG animated the film's wings in a
+   * figure-eight like a bird): flap and sweep run a quarter out of phase so the
+   * tip traces a loop, and the feather twist reverses at the stroke ends the
+   * way a real beating wing feathers. Fore/aft pairs are half a beat apart for
+   * the staggered read. `fold` (1 parked/landed, 0 spread) tucks the wings
+   * against the hull and damps the beat to nothing.
    */
   private wingLocal(
     w: { x: number; y: number; z: number; side: 1 | -1; pair: 0 | 1 },
     fold: number,
   ): Mat4 {
     const s = w.side;
-    // Static pose: fore pair tilted up, aft pair slightly down (staggered).
-    const flapBase = w.pair === 0 ? 0.24 : -0.1;
-    const flap = flapBase * (1 - fold);
-    const sweep = 0;
-    const twist = 0.14 * (1 - fold);
-    // Folded (parked/dive): wings tuck along the hull — sweep back, flap down.
+    const ph = this.wingPhase + (w.pair === 0 ? 0 : Math.PI * 0.5);
+    const open = 1 - fold;
+    const flapBase = w.pair === 0 ? 0.1 : -0.05;
+    const flap = (flapBase + 0.5 * Math.sin(ph)) * open;
+    const sweep = 0.22 * Math.sin(ph + Math.PI / 2) * open;
+    const twist = (0.14 + 0.3 * Math.sin(ph + Math.PI / 2)) * open;
+    // Folded: wings tuck along the hull — swept back, flap down, root pulled in.
     return multiply(
       translate(w.x * (1 - 0.25 * fold), w.y, w.z + 0.9 * fold),
       multiply(rotateZ(flap * s), multiply(rotateY(sweep * s), rotateX(twist * s))),
