@@ -1,39 +1,49 @@
 /**
  * Day 3 — Snow Globe of Arrakis. Boot, mode state machine, cameras, input and
- * the frame loop. Round 1: glass globe on a starfield + a flat placeholder
- * floor inside; terrain, player, worm and storm come in later rounds.
+ * the frame loop. Round 2: the dish is real — `src/terrain.ts` generates the
+ * dune heightfield and its chunks are drawn in both views (through the glass,
+ * and from a first-person eye at the spawn point). Player, worm and storm
+ * arrive in later rounds.
  */
 
 import './style.css';
-import { createGL, Mesh, Program, type GL } from './gl/renderer';
-import { makeQuad } from './gl/geometry';
-import { createGlassProgram, createSurfaceProgram } from './gl/materials';
+import { createGL, Program, type GL } from './gl/renderer';
+import { createGlassProgram, createSurfaceProgram, createTerrainProgram } from './gl/materials';
 import { add, identity, lookAt, normalize, perspective, type Mat4, type Vec3 } from './gl/math';
 import { GlobeScene } from './globe';
 import { Starfield } from './sky';
+import { Terrain, GLOBE_RADIUS, spawnPoint } from './terrain';
 import { initUi, type Mode, type Ui } from './ui';
 
-/** Globe radius in metres: diameter exactly one mile (PLAN.md §3). */
-const GLOBE_RADIUS = 804.672;
 const FOV = (50 * Math.PI) / 180;
-const NEAR = 0.1;
-const FAR = 20000;
+// Near/far chosen for depth precision at globe-view distances (~4 km): with
+// near=0.1 the depth buffer resolves only ~10 m there and the pedestal's
+// coplanar-ish discs z-fight. 0.8/12000 resolves ~1 m.
+const NEAR = 0.8;
+const FAR = 12000;
 const SUBSTEP = 1 / 120;
 const EYE_HEIGHT = 1.7;
 const CLEAR: Vec3 = [0.012, 0.016, 0.03];
 const LIGHT_DIR: Vec3 = normalize([-0.42, 0.78, 0.46]);
-const SAND: Vec3 = [0.72, 0.58, 0.38];
 const FADE_MS = 460;
+// Default pitch looks down into the dish: at 16° the near rim wall occludes
+// most of the bowl and the dunes barely read through the glass.
+const START_PITCH = 0.55;
+/** Inside-view fog: dunes fade into the glass-sky haze at ~2.2 km. */
+const FOG_NEAR = 250;
+const FOG_FAR = 2200;
 
 class App {
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: GL;
   private readonly ui: Ui;
   private readonly surface: Program;
+  private readonly terrainProgram: Program;
   private readonly stars: Starfield;
   private readonly globe: GlobeScene;
-  private readonly floor: Mesh;
-  private readonly floorModel: Mat4;
+  private readonly terrain: Terrain;
+  /** Chunk vertices are already in world space: identity model matrix. */
+  private readonly terrainModel: Mat4 = identity();
 
   private mode: Mode = 'globe';
   private fading = false;
@@ -42,7 +52,7 @@ class App {
   // Globe camera: orbit around the globe. yaw/pitch are shared with the
   // inside camera (drag-look); only the pitch clamp differs per mode.
   private yaw = 0.6;
-  private pitch = 0.28;
+  private pitch = START_PITCH;
   private orbitDist = 3.0 * GLOBE_RADIUS;
 
   private dragging = false;
@@ -66,16 +76,16 @@ class App {
     this.gl = gl;
 
     this.surface = createSurfaceProgram(gl);
+    this.terrainProgram = createTerrainProgram(gl);
     const glass = createGlassProgram(gl);
     this.stars = new Starfield(gl);
     this.globe = new GlobeScene(gl, this.surface, glass, GLOBE_RADIUS);
-
-    const quad = makeQuad(4000);
-    this.floor = new Mesh(gl, [
-      { name: 'aPos', size: 3 },
-      { name: 'aNormal', size: 3 },
-    ], { aPos: quad.position, aNormal: quad.normal }, quad.index);
-    this.floorModel = identity();
+    this.terrain = new Terrain(gl);
+    console.info(
+      `[terrain] dish generated in ${this.terrain.stats.genMs.toFixed(1)} ms ` +
+      `(relief ${this.terrain.stats.maxRelief.toFixed(1)} m, ` +
+      `max slope ${this.terrain.stats.maxSlope.toFixed(2)})`,
+    );
 
     this.ui = initUi({
       onStepInside: () => this.switchMode('inside'),
@@ -99,8 +109,11 @@ class App {
     window.setTimeout(() => {
       this.mode = next;
       this.ui.setMode(next);
+      // Re-frame per mode: the globe wants to look down into the dish, the
+      // inside camera wants a near-horizontal view with the horizon in frame.
+      this.pitch = next === 'inside' ? 0.12 : START_PITCH;
       if (next === 'inside') {
-        this.ui.toast('The dunes arrive in round 2 — for now, a flat emptiness.');
+        this.ui.toast('Procedural dunes at the angle of repose. Walking arrives in round 4.');
       }
       this.ui.fade(false);
       this.fading = false;
@@ -153,7 +166,9 @@ class App {
   }
 
   private insideCamera(): { view: Mat4; eye: Vec3 } {
-    const eye: Vec3 = [0, EYE_HEIGHT, 0];
+    // Eye stands on the dunes at the spawn point (desert side, PLAN §3).
+    const [sx, sz] = spawnPoint();
+    const eye: Vec3 = [sx, this.terrain.heightAt(sx, sz) + EYE_HEIGHT, sz];
     const cp = Math.cos(this.pitch);
     const forward: Vec3 = [Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp];
     return { view: lookAt(eye, add(eye, forward), [0, 1, 0]), eye };
@@ -182,30 +197,33 @@ class App {
     gl.disable(gl.BLEND);
 
     if (this.mode === 'globe') {
+      // Dunes opaque first (fog off outside), then pedestal + glass two-pass.
+      this.drawTerrain(proj, view, eye, 0, 0);
       this.globe.draw(proj, view, eye, LIGHT_DIR);
     } else {
-      this.drawFloor(proj, view, eye);
+      this.drawTerrain(proj, view, eye, FOG_NEAR, FOG_FAR);
     }
   }
 
-  private drawFloor(proj: Mat4, view: Mat4, eye: Vec3): void {
+  /** The 16 dune chunks with the vertex-coloured surface program. */
+  private drawTerrain(proj: Mat4, view: Mat4, eye: Vec3, fogNear: number, fogFar: number): void {
     const gl = this.gl;
-    const p = this.surface;
+    const p = this.terrainProgram;
     p.use();
     gl.uniformMatrix4fv(p.uniform('uProj'), false, proj);
     gl.uniformMatrix4fv(p.uniform('uView'), false, view);
-    gl.uniformMatrix4fv(p.uniform('uModel'), false, this.floorModel);
-    gl.uniform3f(p.uniform('uColor'), SAND[0], SAND[1], SAND[2]);
+    gl.uniformMatrix4fv(p.uniform('uModel'), false, this.terrainModel);
+    gl.uniform3f(p.uniform('uColor'), 1, 1, 1); // vertex colours carry the sand
     gl.uniform3f(p.uniform('uLightDir'), LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2]);
     gl.uniform3f(p.uniform('uCamPos'), eye[0], eye[1], eye[2]);
     gl.uniform3f(p.uniform('uFogColor'), CLEAR[0], CLEAR[1], CLEAR[2]);
-    gl.uniform1f(p.uniform('uFogNear'), 300);
-    gl.uniform1f(p.uniform('uFogFar'), 2600);
+    gl.uniform1f(p.uniform('uFogNear'), fogNear);
+    gl.uniform1f(p.uniform('uFogFar'), fogFar);
     gl.enable(gl.CULL_FACE);
     gl.cullFace(gl.BACK);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
-    this.floor.draw(p);
+    for (const chunk of this.terrain.chunks) chunk.draw(p);
   }
 
   // --- input ------------------------------------------------------------------

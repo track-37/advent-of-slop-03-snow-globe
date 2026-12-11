@@ -114,6 +114,100 @@ export const makeTube = (radius: number, height: number, segments: number): Geom
   };
 };
 
+/**
+ * Pedestal seat: a cylinder wall from `bottomY` up to a cap that follows the
+ * globe's interior bowl, sunk `sink` metres below it. The sand (bowl + dune
+ * relief ≥ bowl) always covers the cap, so the pedestal never pokes through
+ * the dunes while the glass still reads as seated in the column.
+ *
+ * `radius` is the wall radius; the cap rim sits at y = -sqrt(R²-radius²) - sink.
+ * Winding: cap up, wall outward, bottom down (cull BACK keeps the outside).
+ */
+export const makeDishSeat = (
+  radius: number, globeRadius: number, bottomY: number, sink: number,
+  segments = 48, rings = 24,
+): Geometry => {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  const rimY = -Math.sqrt(Math.max(0, globeRadius * globeRadius - radius * radius)) - sink;
+
+  // Cap: centre vertex + `rings` rings out to the rim, following the bowl.
+  const capCentre = positions.length / 3;
+  positions.push(0, -globeRadius - sink, 0);
+  normals.push(0, 1, 0);
+  const ringStart: number[] = [];
+  for (let i = 1; i <= rings; i++) {
+    const r = (radius * i) / rings;
+    const s = Math.sqrt(Math.max(1e-6, globeRadius * globeRadius - r * r));
+    const y = -s - sink;
+    ringStart.push(positions.length / 3);
+    for (let j = 0; j <= segments; j++) {
+      const theta = (2 * Math.PI * j) / segments;
+      const cx = Math.cos(theta);
+      const cz = Math.sin(theta);
+      positions.push(r * cx, y, r * cz);
+      const inv = 1 / Math.hypot((r * cx) / s, 1, (r * cz) / s);
+      normals.push(-((r * cx) / s) * inv, inv, -((r * cz) / s) * inv);
+    }
+  }
+  for (let j = 0; j < segments; j++) {
+    indices.push(capCentre, ringStart[0]! + j, ringStart[0]! + j + 1);
+  }
+  for (let i = 0; i < rings - 1; i++) {
+    const a0 = ringStart[i]!;
+    const b0 = ringStart[i + 1]!;
+    for (let j = 0; j < segments; j++) {
+      const a = a0 + j;
+      const b = a + 1;
+      const c = b0 + j;
+      const d = c + 1;
+      // Radial is the "row" axis, angular the "column": up-facing is (a,c,b)/(b,c,d).
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+
+  // Wall: bottom ring then top ring (the cap rim), outward-facing.
+  const wallTop = positions.length / 3;
+  for (let j = 0; j <= segments; j++) {
+    const theta = (2 * Math.PI * j) / segments;
+    const cx = Math.cos(theta);
+    const cz = Math.sin(theta);
+    positions.push(radius * cx, bottomY, radius * cz);
+    normals.push(cx, 0, cz);
+    positions.push(radius * cx, rimY, radius * cz);
+    normals.push(cx, 0, cz);
+  }
+  for (let j = 0; j < segments; j++) {
+    const a = wallTop + j * 2;
+    const b = a + 2;
+    const c = a + 1;
+    const d = a + 3;
+    indices.push(a, b, c, b, d, c);
+  }
+
+  // Bottom cap: flat disc at bottomY, facing down (never seen, but a missing
+  // face would show the starfield through the pedestal from below).
+  const botCentre = positions.length / 3;
+  positions.push(0, bottomY, 0);
+  normals.push(0, -1, 0);
+  const botRing = positions.length / 3;
+  for (let j = 0; j <= segments; j++) {
+    const theta = (2 * Math.PI * j) / segments;
+    positions.push(radius * Math.cos(theta), bottomY, radius * Math.sin(theta));
+    normals.push(0, -1, 0);
+  }
+  for (let j = 0; j < segments; j++) {
+    indices.push(botCentre, botRing + j + 1, botRing + j);
+  }
+
+  return {
+    position: Float32Array.from(positions),
+    normal: Float32Array.from(normals),
+    index: Uint16Array.from(indices),
+  };
+};
+
 /** XZ-plane quad of side `size`, centred at the origin, normal +y. */
 export const makeQuad = (size: number): Geometry => {
   const h = size / 2;

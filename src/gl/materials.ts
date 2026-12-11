@@ -46,14 +46,98 @@ void main() {
 }
 `;
 
-const GLASS_FS = `
+/** Terrain vertex stage: surface VS plus a per-vertex sand colour. */
+const TERRAIN_VS = `
+attribute vec3 aPos;
+attribute vec3 aNormal;
+attribute vec3 aColor;
+uniform mat4 uProj;
+uniform mat4 uView;
+uniform mat4 uModel;
+varying vec3 vWorld;
+varying vec3 vNormal;
+varying vec3 vColor;
+void main() {
+  vec4 world = uModel * vec4(aPos, 1.0);
+  vWorld = world.xyz;
+  vNormal = mat3(uModel) * aNormal;
+  vColor = aColor;
+  gl_Position = uProj * uView * world;
+}
+`;
+
+const TERRAIN_FS = `
 precision mediump float;
 varying vec3 vWorld;
 varying vec3 vNormal;
+varying vec3 vColor;
+uniform vec3 uColor;
+uniform vec3 uLightDir;
+uniform vec3 uCamPos;
+uniform vec3 uFogColor;
+uniform float uFogNear;
+uniform float uFogFar;
+void main() {
+  vec3 N = normalize(vNormal);
+  vec3 L = normalize(uLightDir);
+  float diff = max(dot(N, L), 0.0);
+  vec3 col = uColor * vColor * (0.34 + 0.66 * diff);
+  if (uFogFar > 0.0) {
+    float d = distance(vWorld, uCamPos);
+    float f = clamp((d - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
+    col = mix(col, uFogColor, f);
+  }
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+/**
+ * Glass vertex stage: surface VS plus the signed distance from the fragment's
+ * world position to the centre plane through the sphere (perpendicular to the
+ * view direction). Computed here in highp — the FS runs mediump, where a
+ * ~3 km coordinate has a 2-4 m ulp and the sign of a few-metre difference
+ * flips at random (that flip was the speckle).
+ */
+const GLASS_VS = `
+attribute vec3 aPos;
+attribute vec3 aNormal;
+uniform mat4 uProj;
+uniform mat4 uView;
+uniform mat4 uModel;
+uniform vec3 uCamPos;
+uniform vec3 uCamFwd;
+uniform float uCenterPlane;
+varying vec3 vWorld;
+varying vec3 vNormal;
+varying float vSide;
+void main() {
+  vec4 world = uModel * vec4(aPos, 1.0);
+  vWorld = world.xyz;
+  vNormal = mat3(uModel) * aNormal;
+  vSide = dot(world.xyz - uCamPos, uCamFwd) - uCenterPlane;
+  gl_Position = uProj * uView * world;
+}
+`;
+
+const GLASS_FS = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec3 vWorld;
+varying vec3 vNormal;
+varying float vSide;
 uniform vec3 uCamPos;
 uniform vec3 uLightDir;
 uniform vec3 uTint;
+uniform float uBackPass;
 void main() {
+  // The back pass (cull FRONT) also catches the near-side lower band of the
+  // sphere, where outward normals point away from a raised camera. Those
+  // fragments sit in front of the sand and would wash it out; the back pass
+  // must only draw the far hemisphere, i.e. past the centre plane.
+  if (uBackPass > 0.5 && vSide < 0.0) discard;
   vec3 N = normalize(vNormal);
   vec3 V = normalize(uCamPos - vWorld);
   vec3 L = normalize(uLightDir);
@@ -69,5 +153,8 @@ void main() {
 /** Lambert surface with optional distance fog (uFogFar <= 0 disables it). */
 export const createSurfaceProgram = (gl: GL): Program => new Program(gl, SURFACE_VS, SURFACE_FS);
 
+/** Surface program with per-vertex colour multiplied into uColor (terrain). */
+export const createTerrainProgram = (gl: GL): Program => new Program(gl, TERRAIN_VS, TERRAIN_FS);
+
 /** Fresnel glass: tinted rim, warm specular glint, alpha from fresnel+spec. */
-export const createGlassProgram = (gl: GL): Program => new Program(gl, SURFACE_VS, GLASS_FS);
+export const createGlassProgram = (gl: GL): Program => new Program(gl, GLASS_VS, GLASS_FS);

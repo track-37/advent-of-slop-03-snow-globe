@@ -235,3 +235,23 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   1.7 m eye height; round 2's terrain + sky replaces the placeholder.
   Process note: the first two subagent attempts for this round died silently (harness thinking-budget
   bug, since fixed); the third completed.
+
+- **Round 2 — dune terrain (2026-12-10; built by subagent, reviewed by orchestrator).**
+  `src/terrain.ts`: seeded heightfield (369×369 over ±550 m at 2.989 m steps — 369 so the 4×4 chunks
+  of 92×92 cells tile exactly), wind-frame fBm domain warp (60-120 m), asymmetric dune profiles
+  (windward `(t/0.72)^1.6`, slip face `(1-(t-0.72)/0.28)^0.9`), low-frequency sheet modulation, a
+  cross-hatch second dune set, 16 Gauss-Seidel angle-of-repose passes (tan 34°), central-difference
+  normals, crest/trough vertex colours, 16 Uint16-safe chunk meshes (8649 verts each), bilinear
+  `heightAt()`, spawn (-250, 0). Dunes draw in both views — through the glass and from a
+  first-person eye at spawn; the bowl follows the sphere interior so the sand rim meets the glass;
+  the round-1 mound and flat floor are gone, the pedestal column became a dish-following seat.
+  Boot generation ~90-107 ms (budget 400).
+  Reviewer fixes: (1) the square grid's corners (r ≈ 778 m) rode ~380 m above the rim on the sphere
+  wall as sand "horns" through the glass → radial clamp onto the dish rim (`clampToDish`);
+  (2) normals were computed in the same pass that writes heights — not-yet-written forward
+  neighbours read as 0, differencing against 0 at −700 m gave garbage horizontal normals and
+  ambient-only (near-black) sand → `compose()` split into a height pass and a normals/colours pass;
+  diagnosed with a temporary emissive-`vColor` isolation build (reverted).
+  Known residuals: relaxation max slope 0.73 vs the 0.674 limit (16 passes don't fully converge
+  isolated spikes; visually fine); far-dune moiré on the 3 m grid (no LOD yet); noise helpers still
+  live in `terrain.ts` (extract when round 8's reseed needs them elsewhere).

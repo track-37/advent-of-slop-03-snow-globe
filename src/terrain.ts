@@ -1,0 +1,405 @@
+/**
+ * Round 2 — dune terrain: the seeded heightfield over the dish, its chunked
+ * meshing and its shading data (PLAN.md §3, §5 item 2, §6.1).
+ *
+ * The dish is the sphere's interior: the base bowl follows
+ * y_base(r) = -sqrt(R² - r²), so the sand rim meets the glass exactly where
+ * the sphere is. Dune relief (asymmetric windward/slip-face profiles, warped
+ * by fBm, clamped to the angle of repose) is added on top and faded to zero
+ * at the dish rim, so the rim curve lies exactly on the glass.
+ *
+ * Grid: 369×369 samples (368×368 cells) over x,z ∈ [-550, 550] m — 369 so the
+ * 4×4 chunks of 92×92 cells tile it exactly (93×93 verts = 8649 < 65535, the
+ * Uint16 index cap). Step is therefore 1100/368 ≈ 2.989 m ("3 m" per spec).
+ *
+ * Noise lives here for now (PLAN §4 lists a separate noise.ts; extracted when
+ * a later round needs it elsewhere).
+ */
+
+import { Mesh, type GL, type MeshAttrib } from './gl/renderer';
+import { mulberry32 } from './rand';
+
+/** Globe radius in metres: diameter exactly one mile (PLAN.md §3). */
+export const GLOBE_RADIUS = 804.672;
+/** Walkable dish radius (PLAN.md §3: ~1.1 km across). */
+export const DISH_RADIUS = 550;
+
+const GRID_N = 369;                       // samples per side
+const GRID_MIN = -DISH_RADIUS;
+const GRID_MAX = DISH_RADIUS;
+const STEP = (GRID_MAX - GRID_MIN) / (GRID_N - 1);
+const CHUNKS = 4;                        // 4×4 chunks …
+const CHUNK_CELLS = 92;                  // … of 92×92 cells (93×93 verts)
+
+const WORLD_SEED = 20261210;
+/** Sand sits this many metres inside the glass so the two never z-fight
+ *  (must stay above the depth-buffer resolution at the far orbit distance). */
+const RIM_INSET = 4;
+/** Angle of repose for dry sand: tan(34°) ≈ 0.674. */
+const REPOSE = Math.tan((34 * Math.PI) / 180);
+const RELAX_PASSES = 16;
+
+const CREST: [number, number, number] = [0.80, 0.66, 0.45];
+const TROUGH: [number, number, number] = [0.60, 0.47, 0.30];
+
+const MESH_ATTRS: MeshAttrib[] = [
+  { name: 'aPos', size: 3 },
+  { name: 'aNormal', size: 3 },
+  { name: 'aColor', size: 3 },
+];
+
+// --- noise ------------------------------------------------------------------
+
+/** Integer-lattice hash → [0,1). Deterministic, no tables. */
+const hash2 = (x: number, y: number, seed: number): number => {
+  let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(seed, 1442695041);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+};
+
+/** Value noise with quintic interpolation → [0,1). */
+const valueNoise2 = (x: number, y: number, seed: number): number => {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const xf = x - xi;
+  const yf = y - yi;
+  const u = xf * xf * xf * (xf * (xf * 6 - 15) + 10);
+  const v = yf * yf * yf * (yf * (yf * 6 - 15) + 10);
+  const a = hash2(xi, yi, seed);
+  const b = hash2(xi + 1, yi, seed);
+  const c = hash2(xi, yi + 1, seed);
+  const d = hash2(xi + 1, yi + 1, seed);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+};
+
+/**
+ * fBm: gain 0.5, lacunarity 2, each octave rotated ~0.5 rad and seed-offset
+ * (kills axis-aligned banding, PLAN §6.1). Returns [-1, 1].
+ */
+const fbm2 = (x: number, y: number, octaves: number, seed: number): number => {
+  let sum = 0;
+  let amp = 1;
+  let norm = 0;
+  let fx = x;
+  let fy = y;
+  for (let o = 0; o < octaves; o++) {
+    const a = o * 0.5 + 0.3;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const rx = fx * ca - fy * sa + o * 31.7;
+    const ry = fx * sa + fy * ca + o * 11.3;
+    sum += amp * (2 * valueNoise2(rx, ry, seed + o * 1013) - 1);
+    norm += amp;
+    amp *= 0.5;
+    fx *= 2;
+    fy *= 2;
+  }
+  return sum / norm;
+};
+
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+const smooth = (t: number): number => t * t * (3 - 2 * t);
+
+/**
+ * Radially clamp a square-grid point into the dish. Without this the grid's
+ * corners (r = 550·√2 ≈ 778 m) sit ~380 m above the rim on the sphere wall
+ * (the bowl formula lifts them to y ≈ -205 m) and read as sand "horns"
+ * through the glass. Clamping folds them onto the rim circle instead.
+ */
+const clampToDish = (x: number, z: number): [number, number] => {
+  const r = Math.hypot(x, z);
+  if (r <= DISH_RADIUS) return [x, z];
+  const s = DISH_RADIUS / r;
+  return [x * s, z * s];
+};
+
+/**
+ * Asymmetric dune profile over one period t ∈ [0,1): gentle windward ramp
+ * (t < 0.72, ~10-14°) then a steep slip face (≈30-34°).
+ */
+const duneProfile = (t: number): number =>
+  t < 0.72 ? Math.pow(t / 0.72, 1.6) : Math.pow(1 - (t - 0.72) / 0.28, 0.9);
+
+/** Typed-array read that satisfies noUncheckedIndexedAccess (house pattern). */
+const at = (a: Float32Array, i: number): number => {
+  const v = a[i];
+  return v === undefined ? 0 : v;
+};
+
+export interface TerrainStats {
+  /** Peak dune relief above the bowl, metres. */
+  maxRelief: number;
+  /** Steepest post-relaxation slope (rise/run). */
+  maxSlope: number;
+  /** Generation time in ms. */
+  genMs: number;
+}
+
+/**
+ * Generates the dish once at boot and uploads 16 chunk meshes. `heightAt`
+ * serves the (round-4) player and the inside camera's eye height.
+ */
+export class Terrain {
+  readonly chunks: Mesh[] = [];
+  readonly stats: TerrainStats;
+
+  private readonly height = new Float32Array(GRID_N * GRID_N);
+
+  constructor(gl: GL) {
+    const t0 = performance.now();
+    const relief = this.synthesize();
+    this.relax(relief);
+    this.compose(relief);
+    this.stats = { maxRelief: this.maxRelief, maxSlope: this.maxSlope, genMs: performance.now() - t0 };
+    this.mesh(gl);
+  }
+
+  // --- generation -----------------------------------------------------------
+
+  /** Dune relief only (bowl added later), metres, one value per sample. */
+  private synthesize(): Float32Array {
+    const rand = mulberry32(WORLD_SEED);
+    const yaw = rand() * Math.PI;                 // wind direction ψ
+    const spacing = 95 + rand() * 40;             // 95-135 m
+    const yaw2 = yaw + (0.8 + rand() * 0.7) * (rand() < 0.5 ? -1 : 1);
+    const spacing2 = spacing * (1.35 + rand() * 0.4);
+    const warpAmp = 60 + rand() * 60;             // 60-120 m of crest bend
+    const amp = 30 + rand() * 8;                  // primary dune amplitude
+    const amp2 = amp * 0.32;                      // cross-hatch set
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const cos2 = Math.cos(yaw2);
+    const sin2 = Math.sin(yaw2);
+
+    const h = new Float32Array(GRID_N * GRID_N);
+    let maxRelief = 0;
+    for (let j = 0; j < GRID_N; j++) {
+      const z = GRID_MIN + j * STEP;
+      for (let i = 0; i < GRID_N; i++) {
+        const x = GRID_MIN + i * STEP;
+        const r = Math.hypot(x, z);
+        // Wind frame: `along` runs with the wind, `across` across the crests.
+        const along = x * cosY + z * sinY;
+        const across = -x * sinY + z * cosY;
+        // Domain warp sampled through the wind coordinates: bends crest lines
+        // into sinuous sweeps instead of straight bands.
+        const warp = fbm2(across / 240, along / 240, 3, WORLD_SEED + 11);
+        const phase = (along + warpAmp * warp) / spacing;
+        const t = phase - Math.floor(phase);
+        // Low-frequency sheet modulation: sand flats in patches.
+        const sheet = 0.25 + 0.75 * clamp01(0.5 + 0.5 * fbm2(x / 430, z / 430, 3, WORLD_SEED + 29));
+        let d = duneProfile(t) * amp * sheet;
+        // Second, lower set at a different angle for cross-hatch.
+        const along2 = x * cos2 + z * sin2;
+        const across2 = -x * sin2 + z * cos2;
+        const warp2 = fbm2(across2 / 300, along2 / 300, 2, WORLD_SEED + 47);
+        const t2 = (along2 + warpAmp * 0.6 * warp2) / spacing2;
+        d += duneProfile(t2 - Math.floor(t2)) * amp2 * (0.4 + 0.6 * sheet);
+        // Fade relief to zero at the dish rim so the rim lies on the glass.
+        const mask = r <= 500 ? 1 : r >= DISH_RADIUS ? 0 : smooth((DISH_RADIUS - r) / 50);
+        d *= mask;
+        if (d > maxRelief) maxRelief = d;
+        h[j * GRID_N + i] = d;
+      }
+    }
+    this.maxRelief = maxRelief;
+    return h;
+  }
+
+  /**
+   * Angle-of-repose clamp: slope-limited diffusion. Any cell-to-neighbour
+   * slope steeper than tan(34°) sheds half its excess to each other; 14
+   * Gauss-Seidel passes. This is the step that makes it read as real sand.
+   */
+  private relax(h: Float32Array): void {
+    const lim = REPOSE * STEP;
+    for (let pass = 0; pass < RELAX_PASSES; pass++) {
+      const rev = pass % 2 === 1;
+      for (let jj = 0; jj < GRID_N; jj++) {
+        const j = rev ? GRID_N - 1 - jj : jj;
+        for (let ii = 0; ii < GRID_N; ii++) {
+          const i = rev ? GRID_N - 1 - ii : ii;
+          const idx = j * GRID_N + i;
+          let hc = at(h, idx);
+          // Four neighbours, pairwise half-excess exchange.
+          if (i + 1 < GRID_N) this.shed(h, idx, idx + 1, hc, lim);
+          if (j + 1 < GRID_N) this.shed(h, idx, idx + GRID_N, hc, lim);
+          if (i > 0) this.shed(h, idx, idx - 1, hc, lim);
+          if (j > 0) this.shed(h, idx, idx - GRID_N, hc, lim);
+          hc = at(h, idx);
+        }
+      }
+    }
+    // Steepest remaining slope, for the stats line.
+    let maxSlope = 0;
+    for (let j = 0; j < GRID_N; j++) {
+      for (let i = 0; i < GRID_N - 1; i++) {
+        const s = Math.abs(at(h, j * GRID_N + i + 1) - at(h, j * GRID_N + i)) / STEP;
+        if (s > maxSlope) maxSlope = s;
+      }
+    }
+    this.maxSlope = maxSlope;
+  }
+
+  private shed(h: Float32Array, ci: number, ni: number, hc: number, lim: number): void {
+    const hn = at(h, ni);
+    const dz = hn - hc;
+    const adz = Math.abs(dz);
+    if (adz <= lim) return;
+    const excess = (adz - lim) * 0.5;
+    if (dz > 0) {
+      h[ci] = hc + excess;
+      h[ni] = hn - excess;
+    } else {
+      h[ci] = hc - excess;
+      h[ni] = hn + excess;
+    }
+  }
+
+  /**
+   * bowl + relief → final height (pass 1), then normals and colours (pass 2).
+   * The two passes matter: central differences need the FINISHED field — a
+   * neighbour that has not been written yet reads as 0, and differencing
+   * against 0 at −700 m produces garbage horizontal normals, which make the
+   * sand render ambient-only (i.e. almost black).
+   */
+  private compose(relief: Float32Array): void {
+    const h = this.height;
+    const n = GRID_N * GRID_N;
+    const normals = new Float32Array(n * 3);
+    const colors = new Float32Array(n * 3);
+    const invMax = this.maxRelief > 0 ? 1 / this.maxRelief : 0;
+    for (let j = 0; j < GRID_N; j++) {
+      const z = GRID_MIN + j * STEP;
+      for (let i = 0; i < GRID_N; i++) {
+        const idx = j * GRID_N + i;
+        const x = GRID_MIN + i * STEP;
+        const d = at(relief, idx);
+        // Bowl + relief. The bowl formula puts the sand exactly on the glass;
+        // where the dunes flatten to ~0 the two surfaces then coincide within
+        // the glass's chord tessellation (~1 m) and z-fight into speckle (the
+        // glass back pass winning depth on the flats). Insetting the whole
+        // sand field RIM_INSET inside the glass keeps it resolvable
+        // everywhere; at render scale the rim still reads as sand-meets-glass.
+        // Bowl follows the dish radius (corners clamped), not the raw grid r.
+        const rc = Math.hypot(...clampToDish(x, z));
+        const bowl = -Math.sqrt(Math.max(0, GLOBE_RADIUS * GLOBE_RADIUS - rc * rc)) + RIM_INSET;
+        h[idx] = bowl + d;
+      }
+    }
+    for (let j = 0; j < GRID_N; j++) {
+      for (let i = 0; i < GRID_N; i++) {
+        const idx = j * GRID_N + i;
+        const d = at(relief, idx);
+        // Central differences of the completed field.
+        const iL = i > 0 ? i - 1 : i;
+        const iR = i < GRID_N - 1 ? i + 1 : i;
+        const jD = j > 0 ? j - 1 : j;
+        const jU = j < GRID_N - 1 ? j + 1 : j;
+        const dhdx = (at(h, j * GRID_N + iR) - at(h, j * GRID_N + iL)) / ((iR - iL) * STEP);
+        const dhdz = (at(h, jU * GRID_N + i) - at(h, jD * GRID_N + i)) / ((jU - jD) * STEP);
+        const inv = 1 / Math.hypot(dhdx, 1, dhdz);
+        normals[idx * 3] = -dhdx * inv;
+        normals[idx * 3 + 1] = inv;
+        normals[idx * 3 + 2] = -dhdz * inv;
+        // Colour: crest ↔ trough by relief, slip faces a touch darker, plus a
+        // slight per-sample noise so flat patches don't band.
+        const reliefT = clamp01(d * invMax);
+        const slope = Math.hypot(dhdx, dhdz);
+        const shade = 1 - 0.22 * clamp01((slope - 0.25) / 0.45);
+        const j1 = (hash2(i, j, 777) - 0.5) * 0.045;
+        const j2 = (hash2(i, j, 1777) - 0.5) * 0.045;
+        const j3 = (hash2(i, j, 2777) - 0.5) * 0.045;
+        for (let c = 0; c < 3; c++) {
+          const lo = c === 0 ? TROUGH[0] : c === 1 ? TROUGH[1] : TROUGH[2];
+          const hi = c === 0 ? CREST[0] : c === 1 ? CREST[1] : CREST[2];
+          const v = (lo + (hi - lo) * reliefT) * shade + (c === 0 ? j1 : c === 1 ? j2 : j3);
+          colors[idx * 3 + c] = clamp01(v);
+        }
+      }
+    }
+    this.normals = normals;
+    this.colors = colors;
+  }
+
+  // --- meshing ---------------------------------------------------------------
+
+  /** 4×4 chunks of 92×92 cells; 93×93 verts each, Uint16 indices. */
+  private mesh(gl: GL): void {
+    const V = CHUNK_CELLS + 1;
+    const pos = new Float32Array(V * V * 3);
+    const nor = new Float32Array(V * V * 3);
+    const col = new Float32Array(V * V * 3);
+    const index = new Uint16Array(CHUNK_CELLS * CHUNK_CELLS * 6);
+    let k = 0;
+    for (let cj = 0; cj < CHUNKS; cj++) {
+      for (let ci = 0; ci < CHUNKS; ci++) {
+        const i0 = ci * CHUNK_CELLS;
+        const j0 = cj * CHUNK_CELLS;
+        k = 0;
+        for (let jj = 0; jj < V; jj++) {
+          const j = j0 + jj;
+          for (let ii = 0; ii < V; ii++) {
+            const i = i0 + ii;
+            const src = j * GRID_N + i;
+            const dst = (jj * V + ii) * 3;
+            const [px, pz] = clampToDish(GRID_MIN + i * STEP, GRID_MIN + j * STEP);
+            pos[dst] = px;
+            pos[dst + 1] = at(this.height, src);
+            pos[dst + 2] = pz;
+            nor[dst] = at(this.normals, src * 3);
+            nor[dst + 1] = at(this.normals, src * 3 + 1);
+            nor[dst + 2] = at(this.normals, src * 3 + 2);
+            col[dst] = at(this.colors, src * 3);
+            col[dst + 1] = at(this.colors, src * 3 + 1);
+            col[dst + 2] = at(this.colors, src * 3 + 2);
+          }
+        }
+        k = 0;
+        for (let jj = 0; jj < CHUNK_CELLS; jj++) {
+          for (let ii = 0; ii < CHUNK_CELLS; ii++) {
+            const a = jj * V + ii;
+            const b = a + 1;
+            const c = a + V;
+            const d = c + 1;
+            // Rows run +x, columns +z: outward (up) CCW is (a,c,b)/(b,c,d).
+            index[k] = a; index[k + 1] = c; index[k + 2] = b;
+            index[k + 3] = b; index[k + 4] = c; index[k + 5] = d;
+            k += 6;
+          }
+        }
+        this.chunks.push(new Mesh(gl, MESH_ATTRS, { aPos: pos, aNormal: nor, aColor: col }, index));
+      }
+    }
+  }
+
+  // --- queries ---------------------------------------------------------------
+
+  private normals = new Float32Array(0);
+  private colors = new Float32Array(0);
+  private maxRelief = 0;
+  private maxSlope = 0;
+
+  /** Bilinear height sample of the final field, clamped to the grid. */
+  heightAt(x: number, z: number): number {
+    const fx = Math.min(Math.max((x - GRID_MIN) / STEP, 0), GRID_N - 1.001);
+    const fz = Math.min(Math.max((z - GRID_MIN) / STEP, 0), GRID_N - 1.001);
+    const i = Math.floor(fx);
+    const j = Math.floor(fz);
+    const tx = fx - i;
+    const tz = fz - j;
+    const i1 = Math.min(i + 1, GRID_N - 1);
+    const j1 = Math.min(j + 1, GRID_N - 1);
+    const h00 = at(this.height, j * GRID_N + i);
+    const h10 = at(this.height, j * GRID_N + i1);
+    const h01 = at(this.height, j1 * GRID_N + i);
+    const h11 = at(this.height, j1 * GRID_N + i1);
+    const top = h00 + (h10 - h00) * tx;
+    const bot = h01 + (h11 - h01) * tx;
+    return top + (bot - top) * tz;
+  }
+}
+
+/** Spawn: desert side, west of centre; the rock zone arrives in round 3 east. */
+export const spawnPoint = (): [number, number] => [-250, 0];
