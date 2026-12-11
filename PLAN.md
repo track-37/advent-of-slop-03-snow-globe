@@ -314,3 +314,20 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   clamped at the screen edge lost the rotation — the debug handle gained `setYaw` for tests.
   Verified headless at BOTH entrances: walk in on foot, walk back out on foot, end at rim height,
   position stable, zero console errors; regression walkthrough clean.
+
+- **Round 5 — mobile controls (2026-12-11; built by subagent, reviewed by orchestrator).**
+  `src/touch.ts`: touch detection with an inert stub on desktop (no DOM, no listeners); static
+  light-grey twin sticks (left zone = left 45% of screen, right zone = look) + JUMP button +
+  rotate-hint pill; pointer-event based with per-pointerId tracking so real touch and headless
+  mouse-drag drive the same code; move axes through the deadzone remap `(d−dz)/(r−dz)` into
+  `player.setStick`; look = raw per-event deltas gated by the same deadzone into `player.look`
+  (the same 0.005 rad/px as the mouse); landscape lock attempted with sync+async catches, portrait
+  rotate-hint re-evaluated on orientationchange/resize (iOS fallback); sticks/knobs/axes cleared on
+  pointerup/cancel, blur and mode switch (no stuck inputs). `src/main.ts`: canvas pointerdown
+  early-returns while the layer is active so drag-look/pointer-lock stay desktop-only; touch-aware
+  toast. `src/style.css`: translucent light-grey base + knob (128 px, 96 px portrait), safe-area
+  positions, JUMP circle, wrappable hint.
+  Orchestrator verification (independent headless touch emulation): landscape 844×390 — sticks +
+  JUMP visible, hint hidden; stick drag walked 2.98 m with 0.06 m drift after release; JUMP tap
+  rose 0.48 m; portrait 390×844 — hint visible; desktop — layer absent; zero console errors in
+  every context; screenshots inspected (light-grey sticks per the brief).

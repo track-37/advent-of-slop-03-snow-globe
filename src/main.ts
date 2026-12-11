@@ -9,6 +9,9 @@
  * (`src/player.ts`) — pointer lock, WASD at 2.5 m/s, jump/gravity, slope
  * limits, cave-aware ground and the reckless-walk timer; the inside camera
  * rides the player, and `window.arrakis` exposes the debug handle.
+ * Round 5: the mobile twin-stick layer (`src/touch.ts`) — two static light-grey
+ * joysticks + jump button on touch devices, landscape lock with an iOS
+ * rotate-hint fallback; desktop WASD + pointer lock stay untouched.
  */
 
 import './style.css';
@@ -20,6 +23,7 @@ import { GlobeScene } from './globe';
 import { PlayerController } from './player';
 import { Starfield } from './sky';
 import { Terrain, DISH_RADIUS, GLOBE_RADIUS, rockMaskAt, spawnPoint } from './terrain';
+import { initTouchControls, isTouchDevice, type TouchControls } from './touch';
 import { initUi, type Mode, type Ui } from './ui';
 
 const FOV = (50 * Math.PI) / 180;
@@ -75,6 +79,8 @@ class App {
   private readonly caveProgram: Program;
   /** Round 4: the first-person walker (inside mode only). */
   private readonly player: PlayerController;
+  /** Round 5: mobile twin-stick layer (inert stub on desktop). */
+  private readonly touch: TouchControls;
   /** Chunk vertices are already in world space: identity model matrix. */
   private readonly terrainModel: Mat4 = identity();
 
@@ -164,6 +170,15 @@ class App {
     });
     this.ui.setMode('globe');
 
+    // Round 5: the twin-stick layer feeds the same player hooks the keyboard
+    // uses — setStick/look/jump. On desktop this is an inert stub (no DOM,
+    // no listeners), so pointer lock and WASD stay exactly as they were.
+    this.touch = initTouchControls({
+      onMove: (x, y) => this.player.setStick(x, y),
+      onLook: (dx, dy) => this.player.look(dx, dy),
+      onJump: () => this.player.jump(),
+    });
+
     this.bindInput();
     this.bindResize();
     this.resize();
@@ -206,6 +221,9 @@ class App {
   private switchMode(next: Mode): void {
     if (this.fading || next === this.mode) return;
     this.fading = true;
+    // Round 5 house rule: no stuck stick the moment the mode starts changing
+    // (covers the X button, Esc and the pointer-lock release path alike).
+    this.touch.clear();
     // Leaving the inside view: give the pointer back (the browser fired the
     // lock release for Esc; this covers the X button / programmatic exit).
     if (next === 'globe' && document.pointerLockElement === this.canvas) {
@@ -215,11 +233,16 @@ class App {
     window.setTimeout(() => {
       this.mode = next;
       this.ui.setMode(next);
+      this.touch.setMode(next);
       if (next === 'inside') {
         // PLAN §3: spawn in the desert facing the rocky hills, so the caves
         // are reachable on foot.
         this.player.reset();
-        this.ui.toast('Click the canvas to look around — WASD to walk, Space to jump, Esc to step back out.');
+        this.ui.toast(
+          isTouchDevice()
+            ? 'Left stick walks, right stick looks — tap JUMP to hop. ✕ steps back out.'
+            : 'Click the canvas to look around — WASD to walk, Space to jump, Esc to step back out.',
+        );
       }
       this.ui.fade(false);
       this.fading = false;
@@ -386,6 +409,10 @@ class App {
   }
 
   private onPointerDown = (e: PointerEvent): void => {
+    // Round 5: on touch devices in inside mode the twin-stick layer owns
+    // every pointer (sticks + jump button); drag-look and pointer lock stay
+    // desktop-only. Globe mode keeps the orbit drag on touch too.
+    if (this.touch.isActive()) return;
     // Round 4: inside mode, a canvas click requests pointer lock (globe mode
     // never locks — the orbit drag stays as it was).
     if (this.mode === 'inside' && !this.locked) {
@@ -491,6 +518,8 @@ class App {
 
   private onBlur = (): void => {
     this.player.clearKeys();
+    // Round 5: same house rule for the sticks — no stuck input after alt-tab.
+    this.touch.clear();
   };
 
   // --- resize -------------------------------------------------------------------

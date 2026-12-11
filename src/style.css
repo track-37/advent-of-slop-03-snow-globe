@@ -138,3 +138,119 @@ body {
   white-space: pre-wrap;
   text-align: center;
 }
+
+/* --- round 5: mobile twin-stick controls ------------------------------ */
+/* Light grey per the brief: translucent base ring + lighter knob. The layer
+   itself is pointer-transparent (the input listeners live on window); only
+   the jump button takes pointers. Fixed base centres, safe-area aware. */
+
+#touchLayer {
+  position: fixed;
+  inset: 0;
+  z-index: 32;
+  pointer-events: none;
+}
+
+#touchLayer[hidden] {
+  display: none;
+}
+
+.stick {
+  position: fixed;
+  width: 128px;
+  height: 128px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  border: 2px solid rgba(226, 229, 236, 0.35);
+  background: rgba(206, 210, 220, 0.1);
+  touch-action: none;
+}
+
+.stick .knob {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(228, 231, 238, 0.55);
+  transform: translate(-50%, -50%);
+}
+
+#moveStick {
+  left: calc(18px + env(safe-area-inset-left, 0px));
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+}
+
+#lookStick {
+  right: calc(18px + env(safe-area-inset-right, 0px));
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+}
+
+#touchJump {
+  position: fixed;
+  right: calc(164px + env(safe-area-inset-right, 0px));
+  bottom: calc(30px + env(safe-area-inset-bottom, 0px));
+  width: 64px;
+  height: 64px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(226, 229, 236, 0.4);
+  background: rgba(206, 210, 220, 0.18);
+  color: #ece5d3;
+  font: 700 0.72rem/1 system-ui, sans-serif;
+  letter-spacing: 0.06em;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: pointer;
+}
+
+#touchJump:active {
+  background: rgba(228, 231, 238, 0.35);
+}
+
+#rotateHint {
+  position: fixed;
+  top: 42%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 34;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(12, 16, 26, 0.8);
+  color: #ece5d3;
+  font-size: 0.85rem;
+  /* Mid-screen (not the toast row) and wrappable: a nowrap pill is wider
+     than a 390 px portrait viewport and would collide with the toast stack. */
+  max-width: min(92vw, 460px);
+  text-align: center;
+  pointer-events: none;
+}
+
+#rotateHint[hidden] {
+  display: none;
+}
+
+/* Portrait (iOS can't lock orientation): the layout must stay usable —
+   smaller sticks, still at the bottom, jump tucks beside the look stick. */
+@media (orientation: portrait) {
+  .stick {
+    width: 96px;
+    height: 96px;
+  }
+
+  .stick .knob {
+    width: 42px;
+    height: 42px;
+  }
+
+  #touchJump {
+    width: 56px;
+    height: 56px;
+    right: calc(126px + env(safe-area-inset-right, 0px));
+    bottom: calc(26px + env(safe-area-inset-bottom, 0px));
+    font-size: 0.66rem;
+  }
+}
