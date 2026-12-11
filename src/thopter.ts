@@ -574,9 +574,55 @@ export class Ornithopter {
     }
     const g = this.terrain.heightAt(this.pos[0], this.pos[2]);
     if (this.pos[1] > g + CEILING) this.pos[1] = g + CEILING;
-    // Never dip below the surface while flying (a soft floor; cliffs and
-    // landing get their own rules in the next chunk).
-    if (this.pos[1] < g + 1.2) this.pos[1] = g + 1.2;
+
+    // Cliffs are solid (round 7d, user decision): on steep ground the craft may
+    // not sit at or below the surface. Push back along −gradient (downhill, away
+    // from the rock) so a wall presses and slides instead of being flown through
+    // — and never ride up over it the way a soft floor would. If it ever ends up
+    // buried over a flat cap/bench (where the gradient is ~0 and can't push it
+    // out), recover to just above the surface — the round-7c buried-trap pattern.
+    if (this.pos[1] < g + 1.5) {
+      if (slopeAt(this.terrain, this.pos[0], this.pos[2]) > WALL_TAN) {
+        for (let i = 0; i < 8; i++) {
+          const [gx, gz] = this.gradient(this.pos[0], this.pos[2]);
+          const gl = Math.hypot(gx, gz) || 1;
+          this.pos[0] -= (gx / gl) * 1.5;
+          this.pos[2] -= (gz / gl) * 1.5;
+          const g2 = this.terrain.heightAt(this.pos[0], this.pos[2]);
+          if (this.pos[1] >= g2 + 1.5 || slopeAt(this.terrain, this.pos[0], this.pos[2]) <= WALL_TAN) break;
+        }
+      }
+      const g2 = this.terrain.heightAt(this.pos[0], this.pos[2]);
+      if (this.pos[1] < g2 - 0.5) this.pos[1] = g2 + 2.0;
+    }
+
+    // Landing (user decision: land anywhere): a nose-down descent that brings
+    // the belly to gear height touches down on whatever surface is there —
+    // sand, bench, cap-rock or chute. Level flight over a rising dune never
+    // lands by surprise; only an explicit dive does.
+    const g3 = this.terrain.heightAt(this.pos[0], this.pos[2]);
+    if (this.pitch <= -0.02 && this.pos[1] <= g3 + GEAR_H + 0.3) {
+      this.pos[1] = g3 + GEAR_H;
+      this.state = 'landed';
+      this.speed = 0;
+      this.pitch = 0;
+      this.roll = 0;
+    }
+
+    // Soft floor while flying: the belly never dips below gear height. Steep
+    // ground is pushed back above; this keeps a gentle-ground skim from burying
+    // the craft half a metre in the sand (level flight can't land by surprise).
+    const g4 = this.terrain.heightAt(this.pos[0], this.pos[2]);
+    if (this.pos[1] < g4 + GEAR_H) this.pos[1] = g4 + GEAR_H;
+  }
+
+  /** Horizontal terrain gradient (rise/run) by central differences. */
+  private gradient(x: number, z: number): [number, number] {
+    const gx =
+      (this.terrain.heightAt(x + PAD_H, z) - this.terrain.heightAt(x - PAD_H, z)) / (2 * PAD_H);
+    const gz =
+      (this.terrain.heightAt(x, z + PAD_H) - this.terrain.heightAt(x, z - PAD_H)) / (2 * PAD_H);
+    return [gx, gz];
   }
 
   // --- queries -------------------------------------------------------------------

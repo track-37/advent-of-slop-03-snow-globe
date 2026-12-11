@@ -165,6 +165,8 @@ class App {
   /** Round 7d: chase-camera eye (smoothed) + a snap flag for board/re-entry. */
   private camEye: Vec3 = [0, 0, 0];
   private camSnap = true;
+  /** Round 7d: the current board/exit pill label (touched only on change). */
+  private pillLabel: string | null = null;
   /** Round 4: the first-person walker (inside mode only). */
   private readonly player: PlayerController;
   /** Round 5: mobile twin-stick layer (inert stub on desktop). */
@@ -315,6 +317,8 @@ class App {
           this.ui.fade(false, 450);
         }, 850);
       },
+      // Round 7d: aboard the ornithopter the walker is safe (user decision).
+      playerAboard: () => this.thopter.state !== 'parked',
     });
     const bootMs = performance.now() - bootT0;
     console.info(
@@ -356,6 +360,12 @@ class App {
       // Round 9b: the globe buttons bypass the tap coin and call directly.
       onCallWorm: () => this.worm.summon('tap'),
       onCallStorm: () => this.summonStorm(),
+      // Round 7d: the pill boards a parked craft / steps out of a landed one.
+      onPill: () => {
+        const st = this.thopter.state;
+        if (st === 'parked') this.boardThopter();
+        else if (st === 'landed') this.disembarkThopter();
+      },
     });
     this.ui.setMode('globe');
 
@@ -475,6 +485,25 @@ class App {
     this.player.pitch = 0.1;
     this.camSnap = true;
     this.ui.toast('The thopter waits where it landed.');
+  }
+
+  /** Round 7d: show the board/exit pill only when it is actionable. */
+  private updatePill(): void {
+    let label: string | null = null;
+    if (this.mode === 'inside' && !this.fading) {
+      const st = this.thopter.state;
+      if (st === 'parked') {
+        if (this.thopter.nearXZ(this.player.pos[0], this.player.pos[2]) < 12) {
+          label = 'Board the thopter';
+        }
+      } else if (st === 'landed') {
+        label = 'Step out';
+      }
+    }
+    if (label !== this.pillLabel) {
+      this.pillLabel = label;
+      this.ui.setPill(label);
+    }
   }
 
   // --- mode switching -----------------------------------------------------
@@ -822,6 +851,8 @@ class App {
       // from the globe view anyway, so they are skipped there entirely.
       if (this.caves.relevant(eye)) this.drawCaves(proj, view);
     }
+    // Round 7d: the board/exit pill tracks the craft state and the walker.
+    this.updatePill();
   }
 
   /** Round 8: the opaque sand-dust wall, swept along the roll azimuth. */
@@ -1058,6 +1089,16 @@ class App {
       return;
     }
     if (this.mode !== 'inside') return;
+    // Round 7d: E boards a nearby parked craft / steps out of a landed one.
+    if (e.key === 'e' || e.key === 'E') {
+      const st = this.thopter.state;
+      if (st === 'parked' && this.thopter.nearXZ(this.player.pos[0], this.player.pos[2]) < 12) {
+        this.boardThopter();
+      } else if (st === 'landed') {
+        this.disembarkThopter();
+      }
+      return;
+    }
     // Round 7d: while aboard, WASD/arrows fly the craft (W pulls up, S dives,
     // A/D bank); Space is inert in the air.
     if (this.thopter.state !== 'parked') {

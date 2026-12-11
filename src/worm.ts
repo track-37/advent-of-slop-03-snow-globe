@@ -80,6 +80,9 @@ export interface WormHooks {
   mode(): 'globe' | 'inside';
   /** The player was swallowed on sand — main.ts fades to black and respawns. */
   onSwallow(): void;
+  /** Round 7d: the player is aboard the ornithopter — the craft is safe, the
+   *  worm gives up on them instead of swallowing (user decision: safe passenger). */
+  playerAboard(): boolean;
 }
 
 const TAU = Math.PI * 2;
@@ -623,6 +626,10 @@ export class Worm {
         if (this.breach >= 0.85 && dist < CATCH_RANGE) {
           if (this.hooks.mode() !== 'inside') {
             this.startDive(); // nobody inside to swallow
+          } else if (this.hooks.playerAboard()) {
+            // Round 7d (user decision: safe passenger): the worm cannot take
+            // the ornithopter — it gives up and submerges instead.
+            this.startDive();
           } else if (onRocks) {
             this.state = 'looming';
             this.loomT = 0;

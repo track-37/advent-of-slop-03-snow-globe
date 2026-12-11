@@ -11,6 +11,8 @@ export interface UiHandlers {
   /** Round 9b: the globe-view summon buttons (bypass the 50/50 coin). */
   onCallWorm(): void;
   onCallStorm(): void;
+  /** Round 7d: the board/exit pill (tap to get in / step out). */
+  onPill(): void;
 }
 
 export interface Ui {
@@ -19,6 +21,8 @@ export interface Ui {
   /** Crossfade overlay. `ms` overrides the 450 ms CSS transition (round 7's
    *  worm-swallow death fade runs ~800 ms). */
   fade(on: boolean, ms?: number): void;
+  /** Round 7d: show the board/exit pill with `label`, or hide it with null. */
+  setPill(label: string | null): void;
 }
 
 export const initUi = (handlers: UiHandlers): Ui => {
@@ -46,18 +50,26 @@ export const initUi = (handlers: UiHandlers): Ui => {
   callStorm.type = 'button';
   callStorm.textContent = 'Call Sandstorm';
 
+  // Round 7d: the board/exit pill — hidden until the walker is near a craft
+  // they can board (or is landed and can step out).
+  const pill = document.createElement('button');
+  pill.id = 'thopterPill';
+  pill.type = 'button';
+  pill.hidden = true;
+
   const fade = document.createElement('div');
   fade.id = 'fade';
 
   const toasts = document.createElement('div');
   toasts.id = 'toasts';
 
-  document.body.append(stepInside, backX, callWorm, callStorm, fade, toasts);
+  document.body.append(stepInside, backX, callWorm, callStorm, pill, fade, toasts);
 
   stepInside.addEventListener('click', handlers.onStepInside);
   backX.addEventListener('click', handlers.onBack);
   callWorm.addEventListener('click', handlers.onCallWorm);
   callStorm.addEventListener('click', handlers.onCallStorm);
+  pill.addEventListener('click', handlers.onPill);
 
   return {
     setMode(mode) {
@@ -80,6 +92,14 @@ export const initUi = (handlers: UiHandlers): Ui => {
     fade(on, ms) {
       if (ms !== undefined) fade.style.transitionDuration = `${ms}ms`;
       fade.classList.toggle('on', on);
+    },
+    setPill(label) {
+      if (label === null) {
+        pill.hidden = true;
+      } else {
+        pill.textContent = label;
+        pill.hidden = false;
+      }
     },
   };
 };
