@@ -46,6 +46,7 @@ const ATTRS: MeshAttrib[] = [
   { name: 'aPos', size: 3 },
   { name: 'aNormal', size: 3 },
   { name: 'aColor', size: 3 },
+  { name: 'aRock', size: 1 },
 ];
 
 /** Low-poly unit sphere: the boulder base (deformed + flat-shaded per instance). */
@@ -130,6 +131,8 @@ export class BoulderField {
   private readonly pos: Float32Array;
   private readonly nor: Float32Array;
   private readonly col: Float32Array;
+  /** Round 7c: every boulder vertex is stone (close-up detail weight 1). */
+  private readonly rockA: Float32Array;
   private readonly index: Uint16Array;
   private readonly hash = new Map<number, number[]>();
   private meshRef: Mesh | null = null;
@@ -185,6 +188,7 @@ export class BoulderField {
     this.pos = new Float32Array(placed.length * vPer);
     this.nor = new Float32Array(placed.length * vPer);
     this.col = new Float32Array(placed.length * vPer);
+    this.rockA = new Float32Array(placed.length * vPer).fill(1);
     this.index = new Uint16Array(placed.length * SPHERE.index.length);
     for (let b = 0; b < placed.length; b++) {
       const bo = placed[b]!;
@@ -325,7 +329,12 @@ export class BoulderField {
   }
 
   mesh(gl: GL): Mesh {
-    this.meshRef = new Mesh(gl, ATTRS, { aPos: this.pos, aNormal: this.nor, aColor: this.col }, this.index);
+    this.meshRef = new Mesh(
+      gl,
+      ATTRS,
+      { aPos: this.pos, aNormal: this.nor, aColor: this.col, aRock: this.rockA },
+      this.index,
+    );
     return this.meshRef;
   }
 

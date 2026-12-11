@@ -275,9 +275,17 @@ export class PlayerController {
         this.pos[1] = ground.y; // snap (step up or down within the limit)
       } else if (ground.y < feetY - limit) {
         this.grounded = false; // walked off a ledge / the cave-entry drop
+      } else if (
+        !ground.cave &&
+        this.terrain.heightAt(this.pos[0], this.pos[2]) - feetY > 2.5
+      ) {
+        // Round 7c escape: buried outside a cave volume (walked off a tube
+        // end). The wall backstop above would pin the walker underground
+        // forever, so recover to the surface like the airborne net does.
+        this.pos[1] = ground.y;
       }
-      // Ground more than the limit ABOVE the feet cannot happen (wall
-      // backstop); if it ever does, stay put rather than teleport up.
+      // Ground more than the limit ABOVE the feet at the surface (a cliff
+      // base) cannot climb either — the backstop blocks the step in.
     }
     if (!this.grounded) {
       this.vy -= GRAVITY * dt;

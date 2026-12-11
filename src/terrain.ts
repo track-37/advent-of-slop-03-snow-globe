@@ -237,6 +237,7 @@ const MESH_ATTRS: MeshAttrib[] = [
   { name: 'aPos', size: 3 },
   { name: 'aNormal', size: 3 },
   { name: 'aColor', size: 3 },
+  { name: 'aRock', size: 1 },
 ];
 
 // --- noise ------------------------------------------------------------------
@@ -385,7 +386,7 @@ export class Terrain {
   private depressions: readonly Entrance[] = [];
   private entrances: readonly Entrance[] = [];
   /** Per-chunk vertex arrays, kept so updateMesh can refill them in place. */
-  private readonly chunkArrays: { pos: Float32Array; nor: Float32Array; col: Float32Array }[] = [];
+  private readonly chunkArrays: { pos: Float32Array; nor: Float32Array; col: Float32Array; rock: Float32Array }[] = [];
 
   constructor() {
     const t0 = performance.now();
@@ -678,6 +679,7 @@ export class Terrain {
     const n = GRID_N * GRID_N;
     const normals = new Float32Array(n * 3);
     const colors = new Float32Array(n * 3);
+    const rockness = new Float32Array(n);
     const invMax = this.maxRelief > 0 ? 1 / this.maxRelief : 0;
     for (let j = 0; j < GRID_N; j++) {
       const z = GRID_MIN + j * STEP;
@@ -713,6 +715,10 @@ export class Terrain {
         const faceT = clamp01((slope - 0.9) / 0.9);
         const dustT = clamp01((0.45 - slope) / 0.3) * clamp01((m - 0.4) / 0.4);
         const varnish = 0.75 + 0.5 * fbm2(x / 11, z / 11, 2, WORLD_SEED + 97);
+        // Rock-ness for the close-up stone detail: the mask alone would put
+        // noise on the rock zone's flat benches too; steepness concentrates it
+        // on the walls and broken ground where stone actually shows.
+        rockness[idx] = clamp01(m * (0.55 + 0.45 * clamp01((slope - 0.3) / 0.8)));
         for (let c = 0; c < 3; c++) {
           const lo = comp3(TROUGH, c);
           const hi = comp3(CREST, c);
@@ -732,12 +738,13 @@ export class Terrain {
     }
     this.normals = normals;
     this.colors = colors;
+    this.rockness = rockness;
   }
 
   // --- meshing ---------------------------------------------------------------
 
   /** Fill one chunk's vertex arrays from the current (post-reseed) field. */
-  private fillChunk(ci: number, cj: number, pos: Float32Array, nor: Float32Array, col: Float32Array): void {
+  private fillChunk(ci: number, cj: number, pos: Float32Array, nor: Float32Array, col: Float32Array, rock: Float32Array): void {
     const V = CHUNK_CELLS + 1;
     const i0 = ci * CHUNK_CELLS;
     const j0 = cj * CHUNK_CELLS;
@@ -757,6 +764,7 @@ export class Terrain {
         col[dst] = at(this.colors, src * 3);
         col[dst + 1] = at(this.colors, src * 3 + 1);
         col[dst + 2] = at(this.colors, src * 3 + 2);
+        rock[jj * V + ii] = at(this.rockness, src);
       }
     }
   }
@@ -783,9 +791,10 @@ export class Terrain {
         const pos = new Float32Array(V * V * 3);
         const nor = new Float32Array(V * V * 3);
         const col = new Float32Array(V * V * 3);
-        this.fillChunk(ci, cj, pos, nor, col);
-        this.chunkArrays.push({ pos, nor, col });
-        this.chunks.push(new Mesh(gl, MESH_ATTRS, { aPos: pos, aNormal: nor, aColor: col }, index));
+        const rock = new Float32Array(V * V);
+        this.fillChunk(ci, cj, pos, nor, col, rock);
+        this.chunkArrays.push({ pos, nor, col, rock });
+        this.chunks.push(new Mesh(gl, MESH_ATTRS, { aPos: pos, aNormal: nor, aColor: col, aRock: rock }, index));
       }
     }
   }
@@ -797,7 +806,7 @@ export class Terrain {
       const arr = this.chunkArrays[i];
       const chunk = this.chunks[i];
       if (arr === undefined || chunk === undefined) continue;
-      chunk.update({ aPos: arr.pos, aNormal: arr.nor, aColor: arr.col });
+      chunk.update({ aPos: arr.pos, aNormal: arr.nor, aColor: arr.col, aRock: arr.rock });
     }
   }
 
@@ -823,6 +832,9 @@ export class Terrain {
 
   private normals = new Float32Array(0);
   private colors = new Float32Array(0);
+  /** Round 7c: rock-ness per sample (mask × steepness) — drives the
+   *  close-up stone detail in the terrain fragment shader. */
+  private rockness = new Float32Array(0);
   private maxRelief = 0;
   private maxSlope = 0;
 

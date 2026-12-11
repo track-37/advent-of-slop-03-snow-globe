@@ -46,42 +46,110 @@ void main() {
 }
 `;
 
-/** Terrain vertex stage: surface VS plus a per-vertex sand colour. */
+/** Terrain vertex stage: surface VS plus a per-vertex sand colour and the
+ *  rock-ness weight (round 7c: the close-up stone detail only runs on rock). */
 const TERRAIN_VS = `
 attribute vec3 aPos;
 attribute vec3 aNormal;
 attribute vec3 aColor;
+attribute float aRock;
 uniform mat4 uProj;
 uniform mat4 uView;
 uniform mat4 uModel;
 varying vec3 vWorld;
 varying vec3 vNormal;
 varying vec3 vColor;
+varying float vRock;
 void main() {
   vec4 world = uModel * vec4(aPos, 1.0);
   vWorld = world.xyz;
   vNormal = mat3(uModel) * aNormal;
   vColor = aColor;
+  vRock = aRock;
   gl_Position = uProj * uView * world;
 }
 `;
 
 const TERRAIN_FS = `
 precision mediump float;
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#endif
 varying vec3 vWorld;
 varying vec3 vNormal;
 varying vec3 vColor;
+varying float vRock;
 uniform vec3 uColor;
 uniform vec3 uLightDir;
 uniform vec3 uCamPos;
 uniform vec3 uFogColor;
 uniform float uFogNear;
 uniform float uFogFar;
+
+// Round 7c: procedural stone, close-up only. Lattice hash + value noise, no
+// textures (the project ships no images): ~6 m features for the bump, a
+// thresholded octave for honeycomb/tafoni pits, and thin bedding-plane
+// partings locked to world height. Everything fades out past ~150 m so the
+// globe view and the far dunes stay clean (and alias-free).
+float h21(vec2 p) {
+  p = fract(p * vec2(123.34, 345.65));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = h21(i);
+  float b = h21(i + vec2(1.0, 0.0));
+  float c = h21(i + vec2(0.0, 1.0));
+  float d = h21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+float fbm3(vec2 p) {
+  float s = 0.0;
+  float a = 0.5;
+  for (int o = 0; o < 3; o++) {
+    s += a * vnoise(p);
+    p = p * 2.03 + 11.7;
+    a *= 0.5;
+  }
+  return s;
+}
+// The bump height field: broad weathering + a fine octave (≈1.5 m features,
+// the "rough stone up close" read) minus the pits.
+float stoneField(vec2 p) {
+  return fbm3(p) + 0.5 * fbm3(p * 4.0) - 0.6 * smoothstep(0.68, 0.84, fbm3(p * 3.1 + 7.0));
+}
+
 void main() {
   vec3 N = normalize(vNormal);
   vec3 L = normalize(uLightDir);
+  // Close-up stone: bump-perturbed normal + albedo mottle + partings.
+  float det = 0.0;
+  float pit = 0.0;
+  float mottle = 0.0;
+  float lam = 0.0;
+  {
+    float d = distance(vWorld, uCamPos);
+    det = vRock * smoothstep(150.0, 50.0, d);
+    if (det > 0.01) {
+      vec2 p = vWorld.xz * 0.16;
+      float e = 0.35;
+      float f0 = stoneField(p);
+      float fx = stoneField(p + vec2(e, 0.0));
+      float fz = stoneField(p + vec2(0.0, e));
+      N = normalize(N + vec3(-(fx - f0) / e, 0.0, -(fz - f0) / e) * (3.0 * det));
+      pit = smoothstep(0.68, 0.84, fbm3(p * 3.1 + 7.0));
+      mottle = f0 - 0.5;
+      lam = smoothstep(0.0, 0.15, abs(fract(vWorld.y / 3.5) - 0.5) - 0.32);
+    }
+  }
   float diff = max(dot(N, L), 0.0);
   vec3 col = uColor * vColor * (0.34 + 0.66 * diff);
+  if (det > 0.01) {
+    col *= 1.0 + det * (0.28 * mottle - 0.30 * pit - 0.18 * lam);
+  }
   if (uFogFar > 0.0) {
     float d = distance(vWorld, uCamPos);
     float f = clamp((d - uFogNear) / (uFogFar - uFogNear), 0.0, 1.0);
