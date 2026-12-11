@@ -175,6 +175,66 @@ void main() {
 }
 `;
 
+/**
+ * Round 6 — the sky dome. The vertex stage ships the local position as the
+ * direction from the dome centre (the dome mesh is built around its origin;
+ * the model matrix only translates it into place). The fragment stage paints
+ * the zenith↔horizon gradient and the sun/moon discs + halos procedurally —
+ * a disc keyed to a direction can only ever land on the dome side that is
+ * actually drawn, so in the globe view the discs sit behind the dunes and in
+ * the inside view they ride the sky. highp keeps the acos/smoothstep disc
+ * edges clean (mediump cannot resolve cos values near 1).
+ */
+const SKY_VS = `
+attribute vec3 aPos;
+uniform mat4 uProj;
+uniform mat4 uView;
+uniform mat4 uModel;
+varying vec3 vDir;
+void main() {
+  vDir = aPos;
+  gl_Position = uProj * uView * uModel * vec4(aPos, 1.0);
+}
+`;
+
+const SKY_FS = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec3 vDir;
+uniform vec3 uZenith;
+uniform vec3 uHorizon;
+uniform vec3 uSunDir;
+uniform vec3 uMoonDir;
+uniform vec3 uSunColor;
+uniform vec3 uMoonColor;
+uniform float uDayF;
+void main() {
+  vec3 dir = normalize(vDir);
+  // Vertical gradient: horizon colour at the rim, zenith colour overhead.
+  float h = clamp(dir.y, 0.0, 1.0);
+  vec3 col = mix(uHorizon, uZenith, pow(h, 0.6));
+  // Sun: broad soft halo, then the warm disc (~4° angular radius). The halo
+  // survives just below the horizon as twilight glow; the disc itself only
+  // exists while its direction is above the dome rim (natural sunset).
+  float sd = dot(dir, uSunDir);
+  float angS = acos(clamp(sd, -1.0, 1.0));
+  col += uSunColor * pow(max(sd, 0.0), 7.0) * (0.12 + 0.45 * uDayF);
+  float sunDisc = 1.0 - smoothstep(0.045, 0.075, angS);
+  col = mix(col, uSunColor * 1.2, sunDisc);
+  // Moon: paler, smaller (~2.4°) with a faint halo. Anti-solar, so it is
+  // only above the rim when the sun is down — no gating needed.
+  float md = dot(dir, uMoonDir);
+  float angM = acos(clamp(md, -1.0, 1.0));
+  col += uMoonColor * pow(max(md, 0.0), 14.0) * 0.16;
+  float moonDisc = 1.0 - smoothstep(0.028, 0.048, angM);
+  col = mix(col, uMoonColor, moonDisc);
+  gl_FragColor = vec4(col, 1.0);
+}
+`;
+
 /** Lambert surface with optional distance fog (uFogFar <= 0 disables it). */
 export const createSurfaceProgram = (gl: GL): Program => new Program(gl, SURFACE_VS, SURFACE_FS);
 
@@ -186,3 +246,6 @@ export const createCaveProgram = (gl: GL): Program => new Program(gl, TERRAIN_VS
 
 /** Fresnel glass: tinted rim, warm specular glint, alpha from fresnel+spec. */
 export const createGlassProgram = (gl: GL): Program => new Program(gl, GLASS_VS, GLASS_FS);
+
+/** Round 6: sky dome — gradient + sun/moon discs and halos (see SKY_FS). */
+export const createSkyProgram = (gl: GL): Program => new Program(gl, SKY_VS, SKY_FS);

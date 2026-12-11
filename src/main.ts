@@ -12,16 +12,20 @@
  * Round 5: the mobile twin-stick layer (`src/touch.ts`) — two static light-grey
  * joysticks + jump button on touch devices, landscape lock with an iOS
  * rotate-hint fallback; desktop WASD + pointer lock stay untouched.
+ * Round 6: the 5-minute sky (`src/sky.ts`) — one phase clock (300 s cycle,
+ * starting at noon) drives a sky dome with sun/moon discs, the night-gated
+ * star field, and graded light direction/tint + fog/clear colour for every
+ * surface; the clock keeps running in both modes.
  */
 
 import './style.css';
 import { createGL, Program, type GL, type Mesh } from './gl/renderer';
 import { createCaveProgram, createGlassProgram, createSurfaceProgram, createTerrainProgram } from './gl/materials';
-import { add, identity, lookAt, normalize, perspective, type Mat4, type Vec3 } from './gl/math';
+import { add, identity, lookAt, perspective, type Mat4, type Vec3 } from './gl/math';
 import { buildCaveMesh, generateCaves, type CaveSystem } from './caves';
 import { GlobeScene } from './globe';
 import { PlayerController } from './player';
-import { Starfield } from './sky';
+import { computeSky, DAY_SECONDS, SkyDome, Starfield, type SkyState } from './sky';
 import { Terrain, DISH_RADIUS, GLOBE_RADIUS, rockMaskAt, spawnPoint } from './terrain';
 import { initTouchControls, isTouchDevice, type TouchControls } from './touch';
 import { initUi, type Mode, type Ui } from './ui';
@@ -34,8 +38,6 @@ const NEAR = 0.8;
 const FAR = 12000;
 const SUBSTEP = 1 / 120;
 const EYE_HEIGHT = 1.7;
-const CLEAR: Vec3 = [0.012, 0.016, 0.03];
-const LIGHT_DIR: Vec3 = normalize([-0.42, 0.78, 0.46]);
 const FADE_MS = 460;
 // Default pitch looks down into the dish: at 16° the near rim wall occludes
 // most of the bowl and the dunes barely read through the glass.
@@ -46,7 +48,8 @@ const FOG_FAR = 2200;
 
 /**
  * Debug handle for headless tests and later rounds (house-approved, kept):
- * `window.arrakis = { mode, pos(), yaw, pitch, recklessSeconds(), teleport }`.
+ * `window.arrakis = { mode, pos(), yaw, pitch, recklessSeconds(), teleport,
+ * phase(), setPhase() }`.
  * `teleport` places the player on the ground at (x, z) — the cave floor when
  * that column is inside a cave volume, else the terrain surface.
  */
@@ -59,6 +62,10 @@ export interface ArrakisDebugHandle {
   teleport(x: number, z: number): void;
   /** Direct yaw set — headless tests turn without pointer-edge clamping. */
   setYaw(y: number): void;
+  /** Day/night phase in [0, 1): 0.5 = noon (sun at zenith), round 6. */
+  phase(): number;
+  /** Jump the sky clock — headless phase screenshots. */
+  setPhase(p: number): void;
   /** Entrance mouths + exit-ramp azimuths (headless walk-in/walk-out tests). */
   entrances(): { x: number; z: number; ax: number; az: number; l: number }[];
   /** Which surface wins at (x, z) for feet at y — headless geometry traces. */
@@ -72,6 +79,8 @@ class App {
   private readonly surface: Program;
   private readonly terrainProgram: Program;
   private readonly stars: Starfield;
+  /** Round 6: the sky dome (gradient + sun/moon discs) drawn as the backdrop. */
+  private readonly skyDome: SkyDome;
   private readonly globe: GlobeScene;
   private readonly terrain: Terrain;
   private readonly caves: CaveSystem;
@@ -87,6 +96,11 @@ class App {
   private mode: Mode = 'globe';
   private fading = false;
   private time = 0;
+  /** Round 6: the one day/night clock — phase in [0,1), 0.5 = noon. Advances
+   *  in the fixed-substep loop, so it runs identically in both modes. */
+  private dayPhase = 0.5;
+  /** This frame's graded sky state (recomputed at the top of render()). */
+  private sky: SkyState = computeSky(0.5);
 
   // Globe camera: orbit around the globe, driven by drag-look. The inside
   // camera rides the player's own yaw/pitch (round 4).
@@ -122,6 +136,7 @@ class App {
     this.caveProgram = createCaveProgram(gl);
     const glass = createGlassProgram(gl);
     this.stars = new Starfield(gl);
+    this.skyDome = new SkyDome(gl);
     this.globe = new GlobeScene(gl, this.surface, glass, GLOBE_RADIUS);
 
     // World generation order (round 3): terrain heights → cave system against
@@ -202,6 +217,11 @@ class App {
       setYaw: (y: number): void => {
         self.player.yaw = y;
       },
+      phase: (): number => self.dayPhase,
+      setPhase: (p: number): void => {
+        // Wrap into [0,1) so tests can jump anywhere on the cycle.
+        self.dayPhase = ((p % 1) + 1) % 1;
+      },
       entrances: (): { x: number; z: number; ax: number; az: number; l: number }[] =>
         self.caves.entrances.map((e) => ({ x: e.x, z: e.z, ax: e.rampAx, az: e.rampAz, l: e.rampL })),
       probe: (x: number, z: number, y: number) => ({
@@ -266,6 +286,11 @@ class App {
 
   private step(dt: number): void {
     this.time += dt;
+    // Round 6: the day/night clock — one phase for the whole world, advancing
+    // in the fixed-substep loop so it runs at the same rate in both modes
+    // (PLAN §7 decision 8: the clock always runs; globe view shows interior
+    // time through the glass).
+    this.dayPhase = (this.dayPhase + dt / DAY_SECONDS) % 1;
     if (this.mode === 'globe' && !this.dragging) {
       this.yaw += 0.045 * dt;
     }
@@ -320,24 +345,36 @@ class App {
     const proj = perspective(FOV, aspect, NEAR, FAR);
     const { view, eye } = this.mode === 'globe' ? this.globeCamera() : this.insideCamera();
 
-    gl.clearColor(CLEAR[0], CLEAR[1], CLEAR[2], 1);
+    // Round 6: grade the sky for this frame's phase. The horizon colour is
+    // the clear colour AND the fog colour, so the dune horizon melts into the
+    // sky and the globe view's backdrop matches the interior time.
+    this.sky = computeSky(this.dayPhase);
+    const sky = this.sky;
+    gl.clearColor(sky.horizon[0], sky.horizon[1], sky.horizon[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
 
-    // Stars first: no depth, additive, behind everything.
-    gl.disable(gl.DEPTH_TEST);
-    gl.depthMask(false);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
-    this.stars.draw(proj, view, this.dpr, this.time);
-    gl.enable(gl.DEPTH_TEST);
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
+    // Sky dome first — the backdrop layer (depth mask off, front faces
+    // culled): everything below draws over it, in both views.
+    this.skyDome.draw(proj, view, sky);
+
+    // Stars after the dome (the dome would bury them otherwise): no depth,
+    // additive, night-gated — never drawn while the sun is up.
+    if (sky.nightF > 0.01) {
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
+      this.stars.draw(proj, view, this.dpr, this.time, sky.nightF);
+      gl.enable(gl.DEPTH_TEST);
+      gl.depthMask(true);
+      gl.disable(gl.BLEND);
+    }
 
     if (this.mode === 'globe') {
       // Dunes opaque first (fog off outside), then pedestal + glass two-pass.
       this.drawTerrain(proj, view, eye, 0, 0);
-      this.globe.draw(proj, view, eye, LIGHT_DIR);
+      this.globe.draw(proj, view, eye, sky.lightDir, sky.lightTint);
     } else {
       this.drawTerrain(proj, view, eye, FOG_NEAR, FOG_FAR);
       // Cave interiors are drawn only when the eye could actually see them
@@ -357,8 +394,12 @@ class App {
     gl.uniformMatrix4fv(p.uniform('uProj'), false, proj);
     gl.uniformMatrix4fv(p.uniform('uView'), false, view);
     gl.uniformMatrix4fv(p.uniform('uModel'), false, this.terrainModel);
-    gl.uniform3f(p.uniform('uColor'), 1, 1, 1);
-    gl.uniform3f(p.uniform('uLightDir'), LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2]);
+    // Round 6: graded tint (half-strength, so caves stay "dim but navigable"
+    // at night) and the sun/moon light direction — existing uniforms only.
+    const tint = this.sky.caveTint;
+    gl.uniform3f(p.uniform('uColor'), tint[0], tint[1], tint[2]);
+    const l = this.sky.lightDir;
+    gl.uniform3f(p.uniform('uLightDir'), l[0], l[1], l[2]);
     // Inward-facing geometry; culling off keeps it visible from any side
     // (the depth buffer still hides it inside solid rock).
     gl.disable(gl.CULL_FACE);
@@ -376,10 +417,15 @@ class App {
     gl.uniformMatrix4fv(p.uniform('uProj'), false, proj);
     gl.uniformMatrix4fv(p.uniform('uView'), false, view);
     gl.uniformMatrix4fv(p.uniform('uModel'), false, this.terrainModel);
-    gl.uniform3f(p.uniform('uColor'), 1, 1, 1); // vertex colours carry the sand
-    gl.uniform3f(p.uniform('uLightDir'), LIGHT_DIR[0], LIGHT_DIR[1], LIGHT_DIR[2]);
+    // Round 6: vertex colours still carry the sand; uColor is now the graded
+    // day/night tint (neutral-warm by day, orange-dim at dusk, cool-dim at
+    // night — the ambient floor drops with it), and the fog takes the horizon
+    // colour so distant dunes melt into the sky. Existing uniforms only.
+    const sky = this.sky;
+    gl.uniform3f(p.uniform('uColor'), sky.lightTint[0], sky.lightTint[1], sky.lightTint[2]);
+    gl.uniform3f(p.uniform('uLightDir'), sky.lightDir[0], sky.lightDir[1], sky.lightDir[2]);
     gl.uniform3f(p.uniform('uCamPos'), eye[0], eye[1], eye[2]);
-    gl.uniform3f(p.uniform('uFogColor'), CLEAR[0], CLEAR[1], CLEAR[2]);
+    gl.uniform3f(p.uniform('uFogColor'), sky.horizon[0], sky.horizon[1], sky.horizon[2]);
     gl.uniform1f(p.uniform('uFogNear'), fogNear);
     gl.uniform1f(p.uniform('uFogFar'), fogFar);
     gl.enable(gl.CULL_FACE);

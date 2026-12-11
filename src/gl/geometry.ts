@@ -49,6 +49,46 @@ export const makeSphere = (radius: number, segments: number, rings: number): Geo
 };
 
 /**
+ * Upper hemisphere dome: pole at +y·radius, rim circle at y = 0, radius
+ * `radius` around the local origin. Same winding as makeSphere (outward CCW),
+ * so cull-BACK keeps the outside and cull-FRONT the inside. Round 6's sky dome
+ * uses this: its local position IS the direction from the dome centre.
+ */
+export const makeDome = (radius: number, segments: number, rings: number): Geometry => {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  for (let y = 0; y <= rings; y++) {
+    const phi = (y / rings) * (Math.PI / 2); // 0 at the +y pole, π/2 at the rim
+    const sp = Math.sin(phi);
+    const cp = Math.cos(phi);
+    for (let x = 0; x <= segments; x++) {
+      const theta = (x / segments) * Math.PI * 2;
+      const nx = sp * Math.sin(theta);
+      const ny = cp;
+      const nz = sp * Math.cos(theta);
+      positions.push(radius * nx, radius * ny, radius * nz);
+      normals.push(nx, ny, nz);
+    }
+  }
+  for (let y = 0; y < rings; y++) {
+    for (let x = 0; x < segments; x++) {
+      const a = y * (segments + 1) + x;
+      const b = a + 1;
+      const c = a + segments + 1;
+      const d = c + 1;
+      // Rows run top→bottom, so the outward CCW order is (a,c,b) / (b,c,d).
+      indices.push(a, c, b, b, c, d);
+    }
+  }
+  return {
+    position: Float32Array.from(positions),
+    normal: Float32Array.from(normals),
+    index: Uint16Array.from(indices),
+  };
+};
+
+/**
  * Cylinder centred at the origin, y from -height/2 to +height/2, with flat
  * top and bottom caps. Cap vertices are separate from the side vertices so
  * their normals (±y) stay correct.

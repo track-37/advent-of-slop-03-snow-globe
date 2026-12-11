@@ -331,3 +331,21 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   JUMP visible, hint hidden; stick drag walked 2.98 m with 0.06 m drift after release; JUMP tap
   rose 0.48 m; portrait 390×844 — hint visible; desktop — layer absent; zero console errors in
   every context; screenshots inspected (light-grey sticks per the brief).
+
+- **Round 6 — the 5-minute sky (2026-12-11; first attempt died silently, retry built it, reviewed
+  by orchestrator).** One clock, `phase = (seconds/300 + 0.5) mod 1`, starting at noon, running in
+  both modes; `computeSky(phase)` grades the whole Arrakis palette: sun/moon directions from phase
+  (elevation sin(2π(phase−0.25)), moon anti-solar), zenith/horizon colours (pale butterscotch day,
+  orange band at dusk/dawn, deep indigo night), light dir = sun while up else moon, multiplicative
+  light tint, and a half-strength cave tint so interiors stay "dim but navigable" at night.
+  `SkyDome` (upper hemisphere r=600 at (0,−500,0), so the bowl's sand never floats above it) carries
+  a gradient shader with procedural sun/moon discs + halos (highp FS); the horizon colour doubles as
+  fog and clear colour so the dune horizon melts into the sky. Starfield gated by a night factor —
+  never visible at noon. `phase()`/`setPhase()` on the debug handle.
+  Review verification: independent headless phase run — clock advance over 2 s = 0.00672 vs the
+  exact 0.00667; zero console errors; noon/dusk/night screenshotted in both views and inspected
+  (dusk = orange band + setting disc; night = indigo + stars + readable dunes).
+  Notes: the zenith sun is correctly invisible from outside at noon (dome-top occlusion); the thin
+  haze band between terrain horizon and dome rim is filled by clear = fog = horizon colour; headless
+  SwiftShader frames over 100 ms lose ~1% of the cycle to the dt clamp (formula exact; 60 fps frames
+  unaffected).

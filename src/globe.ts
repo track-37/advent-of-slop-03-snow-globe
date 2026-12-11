@@ -83,10 +83,13 @@ export class GlobeScene {
   /**
    * Opaque pedestal first, then the glass in two passes (back faces,
    * then front faces) so the transparent shell layers correctly. The dunes
-   * are drawn by main.ts before this. Restores all GL state it touched
-   * before returning.
+   * are drawn by main.ts before this. `lightDir` is the graded sun/moon
+   * direction and `tint` the graded day/night light tint (round 6) applied to
+   * the pedestal's bronze; the glass keeps its material tint and only its
+   * specular follows the light. Restores all GL state it touched before
+   * returning.
    */
-  draw(proj: Mat4, view: Mat4, camPos: Vec3, lightDir: Vec3): void {
+  draw(proj: Mat4, view: Mat4, camPos: Vec3, lightDir: Vec3, tint: Vec3): void {
     const gl = this.gl;
 
     // 1) Opaque pass.
@@ -94,8 +97,9 @@ export class GlobeScene {
     gl.cullFace(gl.BACK);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
-    this.drawSurface(this.column, this.columnModel, COLUMN_COLOR, proj, view, camPos, lightDir);
-    this.drawSurface(this.base, this.baseModel, BASE_COLOR, proj, view, camPos, lightDir);
+    const graded = (c: Vec3): Vec3 => [c[0] * tint[0], c[1] * tint[1], c[2] * tint[2]];
+    this.drawSurface(this.column, this.columnModel, graded(COLUMN_COLOR), proj, view, camPos, lightDir);
+    this.drawSurface(this.base, this.baseModel, graded(BASE_COLOR), proj, view, camPos, lightDir);
 
     // 2) Glass: blended, no depth writes, back faces then front faces.
     gl.enable(gl.BLEND);
