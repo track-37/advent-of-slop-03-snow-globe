@@ -36,8 +36,8 @@ browser at boot:
 - all audio: one synthesised noise buffer plus oscillators (`src/audio.ts`), no samples;
 - rendering: hand-rolled WebGL (no three.js), GLSL ES 1.00 (`src/gl/`).
 
-`public/preview.png` is a 1200×630 screenshot of the finished page (headless Chrome, night phase,
-camera zoomed two notches), approved by the author before shipping.
+`public/preview.png` is a 1200×630 screenshot of the finished page (headless Chrome, noon phase,
+the rock massifs and their wadi chute on the dish), approved by the author before shipping.
 
 ## How it was made
 
