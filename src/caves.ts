@@ -374,29 +374,15 @@ export const generateCaves = (surfaceAt: (x: number, z: number) => number): Cave
   });
 
   // --- entrances: where a tunnel top approaches the rock surface ---
-  for (const p of sys.passages) {
-    let bestI = -1;
-    let bestClear = Infinity;
-    for (let i = 0; i < p.xs.length; i++) {
-      const clear = surfaceAt(p.xs[i]!, p.zs[i]!) - (p.ys[i]! + p.rs[i]!);
-      if (clear < bestClear) {
-        bestClear = clear;
-        bestI = i;
-      }
-    }
-    if (bestI < 0) continue;
-    // Tube top within 12 m under the surface (or just poking through): an
-    // entrance. The forced seed-passage waypoint qualifies by construction.
-    if (bestClear < -2 || bestClear > 12) continue;
-    const ex = p.xs[bestI]!;
-    const ez = p.zs[bestI]!;
-    if (sys.entrances.some((e) => Math.hypot(e.x - ex, e.z - ez) < 45)) continue;
+  const pushEntrance = (p: (typeof sys.passages)[number], i: number): void => {
+    const ex = p.xs[i]!;
+    const ez = p.zs[i]!;
     sys.entrances.push({
       x: ex,
       z: ez,
       radius: 8 + rand() * 4, // 8-12 m
       depth: 6 + rand() * 4,  // 6-10 m
-      mouthY: p.ys[bestI]! + p.rs[bestI]!,
+      mouthY: p.ys[i]! + p.rs[i]!,
       // Round 4b exit-ramp corridor; planExitRamps fills these in below.
       rampAx: 1,
       rampAz: 0,
@@ -408,6 +394,52 @@ export const generateCaves = (surfaceAt: (x: number, z: number) => number): Cave
       rampW0: 3.5,
       rampW1: 10,
     });
+  };
+  for (const p of sys.passages) {
+    // Mouth sample: the point where the tube top sits closest to ~4 m under
+    // the surface (the forced waypoint's design value). Scanning for the
+    // closest-to-4 instead of the absolute minimum keeps one poke-through
+    // elsewhere on the spline — the round-7c chutes dip the surface under
+    // buried tubes — from rejecting the whole passage.
+    let bestI = -1;
+    let bestScore = Infinity;
+    for (let i = 0; i < p.xs.length; i++) {
+      const clear = surfaceAt(p.xs[i]!, p.zs[i]!) - (p.ys[i]! + p.rs[i]!);
+      if (clear < -2 || clear > 12) continue;
+      const score = Math.abs(clear - 4);
+      if (score < bestScore) {
+        bestScore = score;
+        bestI = i;
+      }
+    }
+    if (bestI < 0) continue;
+    const ex = p.xs[bestI]!;
+    const ez = p.zs[bestI]!;
+    if (sys.entrances.some((e) => Math.hypot(e.x - ex, e.z - ez) < 45)) continue;
+    pushEntrance(p, bestI);
+  }
+  // Two mouths, on foot both ways (the brief): if the 45 m dedup left fewer
+  // than two, force a second one at the best remaining candidate ≥25 m away.
+  if (sys.entrances.length < 2) {
+    let bestI = -1;
+    let bestScore = Infinity;
+    let bestP: (typeof sys.passages)[number] | null = null;
+    for (const p of sys.passages) {
+      for (let i = 0; i < p.xs.length; i++) {
+        const clear = surfaceAt(p.xs[i]!, p.zs[i]!) - (p.ys[i]! + p.rs[i]!);
+        if (clear < -2 || clear > 12) continue;
+        const ex = p.xs[i]!;
+        const ez = p.zs[i]!;
+        if (sys.entrances.some((e) => Math.hypot(e.x - ex, e.z - ez) < 25)) continue;
+        const score = Math.abs(clear - 4);
+        if (score < bestScore) {
+          bestScore = score;
+          bestI = i;
+          bestP = p;
+        }
+      }
+    }
+    if (bestI >= 0 && bestP !== null) pushEntrance(bestP, bestI);
   }
   if (sys.entrances.length === 0) {
     // Should not happen (the seed passage is forced); fail loudly anyway.

@@ -111,6 +111,8 @@ export interface ArrakisDebugHandle {
   summonWorm(reason: WormReason): void;
   /** Round 7: rock-zone mask at (x, z) — headless rock-safety tests. */
   rockMask(x: number, z: number): number;
+  /** Round 7c: shaded vertex colour at (x, z) — headless strata probes. */
+  colorAt(x: number, z: number): [number, number, number];
   /** Round 8: sandstorm snapshot (state, azimuth, intensity, reseeds). */
   storm(): StormInfo;
   /** Round 8: summon the storm headlessly. */
@@ -353,6 +355,7 @@ class App {
       worm: (): WormInfo => self.worm.info(),
       summonWorm: (reason: WormReason): void => self.worm.summon(reason),
       rockMask: (x: number, z: number): number => rockMaskAt(x, z),
+      colorAt: (x: number, z: number): [number, number, number] => this.terrain.colorAt(x, z),
       storm: (): StormInfo => ({
         state: self.storm.active ? self.storm.phase : 'idle',
         az: self.storm.az,

@@ -9,14 +9,23 @@
  * at the dish rim, so the rim curve lies exactly on the glass.
  *
  * Round 3 adds the rock zone (east, +x): a low-frequency mask smoothsteps
- * desert→rock across a boundary band; in the rock zone a domain-warped
- * ridged-multifractal (`1-2|n|` squared per octave) raises cliffs up to
- * ~150 m above the bowl while the sand relief fades out (mask blend). Sand
- * keeps its 34° angle of repose; rock slopes relax to a steeper but still
- * walkable tan(42°) limit so round 4's slope cap stays passable. Rock is
- * shaded grey-brown with sedimentary strata banding (sin bands by height,
- * noise-jittered phase). `carveDepressions` cuts the cave entrances (round
- * 3, src/caves.ts) into the heightfield before shading/meshing.
+ * desert→rock across a boundary band; the sand relief fades out there (mask
+ * blend). `carveDepressions` cuts the cave entrances (round 3, src/caves.ts)
+ * into the heightfield before shading/meshing.
+ *
+ * Round 7c rebuilds the rock zone as real rock (user report: "the rocks are
+ * just differently textured dunes"). The ridged-multifractal lerp is replaced
+ * by Wadi-Rum-style massifs — the rock formation Villeneuve's Arrakis is
+ * anchored in: rectangular-ish mountain blocks with flat cap-rock tops,
+ * near-vertical strata risers and shallow benches (hard/soft bed pairs),
+ * vertical joint grooves down the flanks, spires on the tops and talus
+ * aprons of angular debris at their feet, over a base of broken rock. The
+ * rock relax limit rises to tan(68°) so the risers survive relaxation as
+ * walls (the player's tan(50°) cap is what makes them solid); benches and
+ * tops stay walkable. Shading switches to a strata palette: pale beds between
+ * case-hardened red-brown faces, dark varnish streaks on the walls, dust on
+ * the benches. Everything derives from WORLD_SEED, so round 8's storm reseed
+ * still replays the rock identically.
  *
  * Grid: 369×369 samples (368×368 cells) over x,z ∈ [-550, 550] m — 369 so the
  * 4×4 chunks of 92×92 cells tile it exactly (93×93 verts = 8649 < 65535, the
@@ -48,8 +57,10 @@ const WORLD_SEED = 20261210;
 const RIM_INSET = 4;
 /** Angle of repose for dry sand: tan(34°) ≈ 0.674. */
 const REPOSE = Math.tan((34 * Math.PI) / 180);
-/** Rock relaxes to a steeper but walkable limit: tan(42°) ≈ 0.900 (PLAN §5). */
-const ROCK_TAN = Math.tan((42 * Math.PI) / 180);
+/** Rock relax limit (round 7c): tan(68°) ≈ 2.475 — near-vertical cliff walls
+ *  survive relaxation. The player's tan(50°) cap (src/player.ts) is what makes
+ *  the walls solid; benches (≈25°) and caps (flat) stay walkable. */
+const ROCK_TAN = Math.tan((68 * Math.PI) / 180);
 const RELAX_PASSES = 36;
 
 /**
@@ -65,8 +76,128 @@ const BAND = 150;
 
 const CREST: [number, number, number] = [0.80, 0.66, 0.45];
 const TROUGH: [number, number, number] = [0.60, 0.47, 0.30];
-/** Rock base colour (grey-brown, PLAN round-3 spec); strata modulate it. */
-const ROCK_BASE: [number, number, number] = [0.45, 0.38, 0.32];
+/** Round 7c strata palette (Wadi Rum sandstone): pale Disi-like beds between
+ *  case-hardened red-brown Umm-'Ishrin faces, dark varnish on the walls, and
+ *  the sand's own tone as wind-blown dust settling on the benches. */
+const ROCK_RED: [number, number, number] = [0.44, 0.29, 0.22];
+const ROCK_PALE: [number, number, number] = [0.63, 0.53, 0.42];
+const ROCK_DARK: [number, number, number] = [0.24, 0.17, 0.14];
+
+/** One seeded mesa/butte: centre, footprint radius, cap height. */
+interface Massif {
+  x: number;
+  z: number;
+  r: number;
+  h: number;
+  seed: number;
+}
+
+/**
+ * Four massifs scattered inside the rock mask (round 7c). Seeded, not hand
+ * placed: the same mulberry32 draw order on WORLD_SEED every boot, so the
+ * storm reseed replays them identically. Rejection sampling keeps them apart
+ * (0.75·(r+r)) and inside the dish with an apron margin.
+ */
+const MASSIFS: readonly Massif[] = (() => {
+  const rand = mulberry32(WORLD_SEED + 131);
+  const out: Massif[] = [];
+  for (let guard = 0; out.length < 4 && guard < 96; guard++) {
+    const x = 170 + rand() * 250;
+    const z = -300 + rand() * 600;
+    const r = 110 + rand() * 90;
+    if (Math.hypot(x, z) + r > DISH_RADIUS - 30) continue;
+    if (out.some((m) => Math.hypot(m.x - x, m.z - z) < (m.r + r) * 0.75)) continue;
+    out.push({ x, z, r, h: 90 + rand() * 100, seed: WORLD_SEED + 211 + out.length * 37 });
+  }
+  return out;
+})();
+
+/**
+ * Stepped radial bed profile: flat cap-rock top, then alternating shallow
+ * benches (soft beds) and near-vertical risers (hard beds) — the differential
+ * erosion that gives Wadi Rum's banded cliffs — then a skirt to the plain.
+ * [run, drop] fractions of (footprint radius, cap height); runs sum to ~0.70
+ * so the foot lands at t = 1 and the talus apron takes over beyond.
+ */
+const BEDS: readonly (readonly [number, number])[] = [
+  [0.07, 0.025], [0.025, 0.155],
+  [0.07, 0.025], [0.025, 0.155],
+  [0.07, 0.025], [0.025, 0.155],
+  [0.07, 0.03], [0.22, 0.43],
+];
+const BED_RUN_SUM = BEDS.reduce((s, b) => s + b[0], 0);
+
+/**
+ * Massif relief at one sample: stepped mesa + talus apron + cap spires, or 0
+ * outside the footprint. `rr` is the p-norm-warped footprint radius (rectangular
+ * mountain blocks, not circles); t = rr / (r·0.7) so the foot sits at t = 1.
+ * Two seeded wadi chutes per massif cut the profile back to a walkable ramp —
+ * the corridors that split Wadi Rum's mountain blocks, and the reason a cave
+ * exit on a bench or a cap is never a trap.
+ */
+const massifAt = (x: number, z: number): number => {
+  let best = 0;
+  for (const m of MASSIFS) {
+    const dx0 = x - m.x;
+    const dz0 = z - m.z;
+    if (dx0 * dx0 + dz0 * dz0 > m.r * m.r * 1.7) continue; // past apron reach
+    // Domain warp bends the plan into an irregular block outline.
+    const wx = dx0 + 34 * fbm2(x / 130, z / 130, 2, m.seed);
+    const wz = dz0 + 34 * fbm2(x / 130 + 57.3, z / 130 - 23.1, 2, m.seed + 1);
+    const p = 2.6; // p-norm: squarer footprint than a circle
+    const rr = Math.pow(Math.pow(Math.abs(wx), p) + Math.pow(Math.abs(wz), p), 1 / p);
+    // Joint grooves: vertical noise cuts down the flanks (t-spikes). Kept
+    // shallow and broad — deep cuts read as spikes, not joints.
+    const t = (rr / (m.r * 0.7)) * (1 + 0.07 * (2 * valueNoise2(x / 85, z / 85, m.seed + 5) - 1));
+    if (t >= 1.2) continue;
+    let h = m.h;
+    if (t < 1 - BED_RUN_SUM) {
+      // Spires on the top: ridged detail, faded out toward the rim.
+      const capT = smooth(clamp01((0.52 - t) / 0.16));
+      if (capT > 0) h += 0.06 * m.h * capT * ridged2(x / 80, z / 80, 2, m.seed + 3);
+    } else {
+      let acc = 1 - BED_RUN_SUM;
+      let drop = 0;
+      for (const [run, d] of BEDS) {
+        acc += run;
+        if (t <= acc) {
+          h *= 1 - drop - d * ((t - (acc - run)) / run);
+          break;
+        }
+        drop += d;
+      }
+      if (drop >= 1) h = 0;
+    }
+    // Wadi chutes: blend the profile toward a straight ramp at ≤ tan(41°)
+    // along two seeded azimuths, so every massif has a walkable way up and
+    // down (and a cave exit on a bench is never a trap).
+    const ang = Math.atan2(dz0, dx0);
+    let chan = 0;
+    for (let k = 0; k < 2; k++) {
+      const ka = ((m.seed >> (3 + k)) & 7) * 0.785 + k * 2.4;
+      let da = ang - ka;
+      while (da > Math.PI) da -= 2 * Math.PI;
+      while (da < -Math.PI) da += 2 * Math.PI;
+      const w = 0.3 + 0.25 * valueNoise2(k * 7.7, m.seed % 97, m.seed + 11);
+      chan = Math.max(chan, smooth(clamp01(1 - Math.abs(da) / w)));
+    }
+    if (chan > 0) {
+      const rrTop = (1 - BED_RUN_SUM) * 0.7 * m.r;
+      const rrBot = rrTop + Math.max(1.05 * 0.7 * m.r, 1.15 * m.h);
+      const chute = m.h * clamp01((rrBot - rr) / (rrBot - rrTop));
+      h += chan * (chute - h);
+    }
+    // Talus apron: angular debris cone hugging the wall foot, ~30°, noise-
+    // modulated so the scree reads in patches, not a perfect ring.
+    if (t > 0.85) {
+      const ta = clamp01((t - 0.85) / 0.3);
+      const apron = 0.12 * m.h * Math.pow(1 - ta, 1.5);
+      h += apron * (0.6 + 0.8 * valueNoise2(x / 40, z / 40, m.seed + 9));
+    }
+    if (h > best) best = h;
+  }
+  return best;
+};
 
 const MESH_ATTRS: MeshAttrib[] = [
   { name: 'aPos', size: 3 },
@@ -154,6 +285,9 @@ const ridged2 = (x: number, y: number, octaves: number, seed: number): number =>
 
 const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
 const smooth = (t: number): number => t * t * (3 - 2 * t);
+/** Tuple component by index (noUncheckedIndexedAccess-safe). */
+const comp3 = (v: readonly [number, number, number], c: number): number =>
+  c === 0 ? v[0] : c === 1 ? v[1] : v[2];
 
 /**
  * Rock-zone mask (PLAN §3): 0 in the open desert, 1 in the rock hills,
@@ -283,16 +417,16 @@ export class Terrain {
         const t2 = (along2 + warpAmp * 0.6 * warp2) / spacing2;
         sand += duneProfile(t2 - Math.floor(t2)) * amp2 * (0.4 + 0.6 * sheet);
 
-        // --- rock: domain-warped ridged multifractal (PLAN §6.1) ---
-        // 4 octaves at a 380 m base: sharp enough to read as ridges, gentle
-        // enough (pre-relax slopes ~2-3 m/m) that the repose passes converge.
+        // --- rock: broken ground + Wadi-Rum massifs (round 7c) ---
+        // Base: the old ridged field at a third the height, so the mask zone
+        // is rough broken rock even between the massifs (never a flat plain).
         const wx = x + 70 * fbm2(x / 340, z / 340, 2, WORLD_SEED + 53);
         const wz = z + 70 * fbm2(x / 340 + 91.3, z / 340 - 17.7, 2, WORLD_SEED + 59);
         const ridge = ridged2(wx / 380, wz / 380, 4, WORLD_SEED + 61);
-        // Low-frequency massif envelope: the hills cluster into massifs
-        // instead of a uniform ridge field.
-        const massif = 0.35 + 0.65 * clamp01(0.5 + 0.5 * fbm2(x / 520, z / 520, 2, WORLD_SEED + 67));
-        const rock = rim * massif * (30 + 175 * ridge);
+        // Low-frequency envelope: the hills cluster instead of spreading thin.
+        const envelope = 0.35 + 0.65 * clamp01(0.5 + 0.5 * fbm2(x / 520, z / 520, 2, WORLD_SEED + 67));
+        const base = envelope * (8 + 34 * ridge);
+        const rock = rim * (base + massifAt(x, z));
 
         // Mask blend: sand relief fades out as the rock rises.
         const d = sand * (1 - m) + m * rock;
@@ -338,10 +472,11 @@ export class Terrain {
       }
     }
     // Bench removal: the repose passes leave contour-following terraces
-    // wherever the pre-relax slopes far exceeded the limit (the rock). A few
-    // mask-weighted 3×3 blurs round them off without moving the sand (mask 0
-    // is untouched) and without lifting the hills much.
-    for (let pass = 0; pass < 3; pass++) {
+    // wherever the pre-relax slopes far exceeded the limit. One light
+    // mask-weighted 3×3 blur rounds the grid aliasing off the risers without
+    // melting the intentional benches (the round-7c profile is self-consistent
+    // with the relax limit, so heavy blurring is no longer needed).
+    for (let pass = 0; pass < 1; pass++) {
       const out = new Float32Array(h.length);
       for (let j = 0; j < GRID_N; j++) {
         for (let i = 0; i < GRID_N; i++) {
@@ -365,7 +500,7 @@ export class Terrain {
             }
           }
           const blurred = sum / wsum;
-          out[idx] = at(h, idx) + m * 0.6 * (blurred - at(h, idx));
+          out[idx] = at(h, idx) + m * 0.25 * (blurred - at(h, idx));
         }
       }
       h.set(out);
@@ -536,18 +671,21 @@ export class Terrain {
         const j1 = (hash2(i, j, 777) - 0.5) * 0.045;
         const j2 = (hash2(i, j, 1777) - 0.5) * 0.045;
         const j3 = (hash2(i, j, 2777) - 0.5) * 0.045;
-        // Sedimentary strata: sin bands by height (≈13 m spacing), phase
-        // jittered by low-frequency noise so the bands wander with the rock.
-        // Contrast kept modest — strong bands read as contour lines.
-        const bandJit = 3.5 * fbm2(x / 80, z / 80, 2, WORLD_SEED + 91);
-        const band = 0.5 + 0.5 * Math.sin(at(h, idx) * 0.5 + bandJit);
-        const strata = 0.84 + 0.32 * band;
+        // Round 7c strata palette: ≈22 m beds — pale Disi-like bands between
+        // case-hardened red-brown faces; dark varnish streaks down the steep
+        // walls; wind-blown dust settling on the flat benches.
+        const bedJit = 4 * fbm2(x / 90, z / 90, 2, WORLD_SEED + 91);
+        const bed = 0.5 + 0.5 * Math.sin(at(h, idx) * ((Math.PI * 2) / 22) + bedJit);
+        const faceT = clamp01((slope - 0.9) / 0.9);
+        const dustT = clamp01((0.45 - slope) / 0.3) * clamp01((m - 0.4) / 0.4);
+        const varnish = 0.75 + 0.5 * fbm2(x / 11, z / 11, 2, WORLD_SEED + 97);
         for (let c = 0; c < 3; c++) {
-          const lo = c === 0 ? TROUGH[0] : c === 1 ? TROUGH[1] : TROUGH[2];
-          const hi = c === 0 ? CREST[0] : c === 1 ? CREST[1] : CREST[2];
-          const rb = c === 0 ? ROCK_BASE[0] : c === 1 ? ROCK_BASE[1] : ROCK_BASE[2];
+          const lo = comp3(TROUGH, c);
+          const hi = comp3(CREST, c);
           const sandV = lo + (hi - lo) * reliefT;
-          const rockV = rb * strata;
+          const bedV = comp3(ROCK_RED, c) + (comp3(ROCK_PALE, c) - comp3(ROCK_RED, c)) * bed * 0.85;
+          const faceV = bedV + (comp3(ROCK_DARK, c) - bedV) * faceT * (0.35 + 0.45 * varnish);
+          const rockV = faceV + (comp3(TROUGH, c) - faceV) * dustT * 0.5;
           let v = (sandV * (1 - m) + rockV * m) * shade + (c === 0 ? j1 : c === 1 ? j2 : j3);
           // Cave-entrance darkening: the depressions read as shadowed mouths.
           for (const dep of this.depressions) {
@@ -671,6 +809,15 @@ export class Terrain {
     const top = h00 + (h10 - h00) * tx;
     const bot = h01 + (h11 - h01) * tx;
     return top + (bot - top) * tz;
+  }
+
+  /** Round 7c debug: the shaded colour at the nearest sample — the strata
+   *  palette is measurable here, not just eyeballable in a screenshot. */
+  colorAt(x: number, z: number): [number, number, number] {
+    const i = Math.min(GRID_N - 1, Math.max(0, Math.round((x - GRID_MIN) / STEP)));
+    const j = Math.min(GRID_N - 1, Math.max(0, Math.round((z - GRID_MIN) / STEP)));
+    const idx = j * GRID_N + i;
+    return [at(this.colors, idx * 3), at(this.colors, idx * 3 + 1), at(this.colors, idx * 3 + 2)];
   }
 }
 
