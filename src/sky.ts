@@ -25,6 +25,7 @@ import { createSkyProgram } from './gl/materials';
 import { Mesh, Program, type GL, type MeshAttrib } from './gl/renderer';
 import { translate, type Mat4, type Vec3 } from './gl/math';
 import { mulberry32 } from './rand';
+import { GLOBE_RADIUS } from './terrain';
 
 // --- day/night cycle ---------------------------------------------------------
 
@@ -125,18 +126,26 @@ export const computeSky = (phase: number): SkyState => {
 // --- sky dome ------------------------------------------------------------------
 
 /**
- * Dome geometry: upper hemisphere, radius 600 m, centred 500 m below the
- * globe centre. The numbers keep it clear of everything (verified against the
- * round-3 world): the bowl's terrain never rises above ≈ −460 m while the
- * dome surface sits ≥ 100 m above it everywhere; the rim circle (r = 600,
- * y = −500) is outside the 550 m dish and above the −587 m sand rim; and the
- * farthest dome point is 781 m from the globe centre, inside the 804.672 m
- * glass. From inside it reads as the sky overhead; from the globe view its
- * far side reads through the glass (front faces culled, so the near side
- * never blocks the dunes).
+ * Dome geometry: upper hemisphere extended `DOME_BELOW_DEG` below the rim,
+ * radius 580 m, centred 500 m below the globe centre. The numbers keep it
+ * clear of everything (verified against the round-3 world): the bowl's terrain
+ * never rises above ≈ −460 m while the dome surface sits ≥ 100 m above it
+ * everywhere; the walker stays inside (farthest dish point is 556 m from the
+ * dome centre vs the 580 m radius); and the skirt is clipped in the shader to
+ * `GLOBE_RADIUS − 4` so nothing pokes through the 804.672 m glass — with the
+ * 580 m radius that clip lands at ≈ 5° below the horizon, which fully covers
+ * the sun disc (fades out by 4.3°) and the moon (2.75°), so neither is ever
+ * truncated at the rim. The rim circle itself (r = 580, y = −500) is outside
+ * the 550 m dish and above the −587 m sand rim. From inside it reads as the
+ * sky overhead; from the globe view its far side reads through the glass
+ * (front faces culled, so the near side never blocks the dunes).
  */
-export const DOME_RADIUS = 600;
+export const DOME_RADIUS = 580;
 export const DOME_CENTER_Y = -500;
+/** Below-horizon skirt generated for the dome; the shader clip trims it. */
+export const DOME_BELOW_DEG = 20;
+/** Clip sphere: just inside the glass so the skirt can never poke out. */
+export const DOME_CLIP_RADIUS = GLOBE_RADIUS - 4;
 
 const DOME_ATTRS: MeshAttrib[] = [{ name: 'aPos', size: 3 }];
 
@@ -149,7 +158,7 @@ export class SkyDome {
   constructor(gl: GL) {
     this.gl = gl;
     this.program = createSkyProgram(gl);
-    const geo = makeDome(DOME_RADIUS, 48, 24);
+    const geo = makeDome(DOME_RADIUS, 48, 30, DOME_BELOW_DEG);
     this.mesh = new Mesh(gl, DOME_ATTRS, { aPos: geo.position }, geo.index);
     this.model = translate(0, DOME_CENTER_Y, 0);
   }
@@ -174,6 +183,7 @@ export class SkyDome {
     gl.uniform3f(p.uniform('uSunColor'), SUN_COLOR[0], SUN_COLOR[1], SUN_COLOR[2]);
     gl.uniform3f(p.uniform('uMoonColor'), MOON_COLOR[0], MOON_COLOR[1], MOON_COLOR[2]);
     gl.uniform1f(p.uniform('uDayF'), sky.dayF);
+    gl.uniform1f(p.uniform('uClipRadius'), DOME_CLIP_RADIUS);
 
     gl.enable(gl.DEPTH_TEST);
     gl.depthMask(false);

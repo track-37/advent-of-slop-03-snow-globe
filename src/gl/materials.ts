@@ -178,12 +178,14 @@ void main() {
 /**
  * Round 6 — the sky dome. The vertex stage ships the local position as the
  * direction from the dome centre (the dome mesh is built around its origin;
- * the model matrix only translates it into place). The fragment stage paints
- * the zenith↔horizon gradient and the sun/moon discs + halos procedurally —
- * a disc keyed to a direction can only ever land on the dome side that is
- * actually drawn, so in the globe view the discs sit behind the dunes and in
- * the inside view they ride the sky. highp keeps the acos/smoothstep disc
- * edges clean (mediump cannot resolve cos values near 1).
+ * the model matrix only translates it into place) plus the world position,
+ * which the fragment stage uses to clip the below-horizon skirt to just
+ * inside the glass. The fragment stage paints the zenith↔horizon gradient and
+ * the sun/moon discs + halos procedurally — a disc keyed to a direction can
+ * only ever land on the dome side that is actually drawn, so in the globe view
+ * the discs sit behind the dunes and in the inside view they ride the sky.
+ * highp keeps the acos/smoothstep disc edges clean (mediump cannot resolve
+ * cos values near 1).
  */
 const SKY_VS = `
 attribute vec3 aPos;
@@ -191,9 +193,12 @@ uniform mat4 uProj;
 uniform mat4 uView;
 uniform mat4 uModel;
 varying vec3 vDir;
+varying vec3 vWorld;
 void main() {
   vDir = aPos;
-  gl_Position = uProj * uView * uModel * vec4(aPos, 1.0);
+  vec4 world = uModel * vec4(aPos, 1.0);
+  vWorld = world.xyz;
+  gl_Position = uProj * uView * world;
 }
 `;
 
@@ -204,6 +209,7 @@ precision highp float;
 precision mediump float;
 #endif
 varying vec3 vDir;
+varying vec3 vWorld;
 uniform vec3 uZenith;
 uniform vec3 uHorizon;
 uniform vec3 uSunDir;
@@ -211,7 +217,12 @@ uniform vec3 uMoonDir;
 uniform vec3 uSunColor;
 uniform vec3 uMoonColor;
 uniform float uDayF;
+uniform float uClipRadius;
 void main() {
+  // The dome carries a below-horizon skirt so the sun/moon discs are never
+  // truncated at the rim, but the skirt must not poke through the glass:
+  // drop any fragment outside the clip sphere (set to just inside the globe).
+  if (length(vWorld) > uClipRadius) discard;
   vec3 dir = normalize(vDir);
   // Vertical gradient: horizon colour at the rim, zenith colour overhead.
   float h = clamp(dir.y, 0.0, 1.0);

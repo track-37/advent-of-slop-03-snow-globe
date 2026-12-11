@@ -50,16 +50,22 @@ export const makeSphere = (radius: number, segments: number, rings: number): Geo
 
 /**
  * Upper hemisphere dome: pole at +y·radius, rim circle at y = 0, radius
- * `radius` around the local origin. Same winding as makeSphere (outward CCW),
- * so cull-BACK keeps the outside and cull-FRONT the inside. Round 6's sky dome
- * uses this: its local position IS the direction from the dome centre.
+ * `radius` around the local origin. `belowDeg` extends the sweep past the rim
+ * (default 0 = today's hemisphere) so a backdrop can carry sky a little below
+ * the horizon; the caller is responsible for keeping the skirt inside whatever
+ * shell encloses it. Same winding as makeSphere (outward CCW), so cull-BACK
+ * keeps the outside and cull-FRONT the inside. Round 6's sky dome uses this:
+ * its local position IS the direction from the dome centre.
  */
-export const makeDome = (radius: number, segments: number, rings: number): Geometry => {
+export const makeDome = (
+  radius: number, segments: number, rings: number, belowDeg = 0,
+): Geometry => {
   const positions: number[] = [];
   const normals: number[] = [];
   const indices: number[] = [];
+  const phiMax = Math.PI / 2 + (belowDeg * Math.PI) / 180;
   for (let y = 0; y <= rings; y++) {
-    const phi = (y / rings) * (Math.PI / 2); // 0 at the +y pole, π/2 at the rim
+    const phi = (y / rings) * phiMax; // 0 at the +y pole, phiMax at the rim
     const sp = Math.sin(phi);
     const cp = Math.cos(phi);
     for (let x = 0; x <= segments; x++) {
