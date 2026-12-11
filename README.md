@@ -10,6 +10,10 @@ a five-minute sky.
 - **Inside** — desktop: click to look, WASD to walk, Space to jump, Esc/✕ to step back out;
   mobile: twin light-grey joysticks + JUMP. Walk the dunes, climb the rocky hills, find the cave
   mouths (two, on foot both ways), and watch the day cycle from noon through dusk to a starry night.
+- **The rock zone** — Wadi-Rum-style massifs: stratified mesas and buttes with near-vertical walls,
+  banded benches and cap-rock tops, wadi chutes and talus aprons of angular boulders at their feet,
+  and procedural rough stone — pits, weathering and bedding partings — as you get close. The walls
+  are solid; the chutes and the cave network are the ways in and out.
 - **The rules of the desert** — ten seconds of reckless walking summons a sandworm. On the sand it
   swallows you (fade, and you wake back at the spawn). On the rocks it can only loom for ten seconds
   and crawl away. The sandstorm reseeds the dune field under its wall; the hills, the caves and the
@@ -20,8 +24,11 @@ a five-minute sky.
 None — the entry has no external data, pictures, sounds or fonts. Everything is generated in the
 browser at boot:
 
-- terrain, dunes, rock hills and caves: seeded value-noise fBm / ridged multifractal over a
+- terrain, dunes, rock massifs and caves: seeded value-noise fBm / ridged multifractal over a
   369×369 heightfield (`src/terrain.ts`, `src/caves.ts`);
+- boulders and talus: deformed low-poly spheres exploded to flat facets, scattered and seated on
+  the surface (`src/rocks.ts`); close-up stone detail: procedural GLSL noise, no textures
+  (`src/gl/materials.ts`);
 - sky, sun/moon discs and the procedural star field: `src/sky.ts`;
 - the sandworm's 200 m body: a snake-follow spline swept tube, rebuilt per frame, with a pooled
   point-sprite sand spray at the breaching head and a fading wormsign wake along its path
@@ -36,13 +43,16 @@ camera zoomed two notches), approved by the author before shipping.
 
 Built on 2026-12-11 with **OpenCode** as the agent and **Qwen 4** as the model, over a dozen rounds
 (skeleton → dunes → rocks & caves → desktop FPS → mobile sticks → sky → worm → storm → feel & ship →
-post-ship fixes, including the sandworm rework that put the worm back under the sand).
+post-ship fixes, including the sandworm rework that put the worm back under the sand and the rock
+rework that gave the rock zone its cliffs and boulders).
 Several rounds were delegated to OpenCode subagents and reviewed round-by-round by the orchestrating
 session; the living spec is `PLAN.md`, which records every round, decision and bug.
 
 Tokens used by the build session (from the OpenCode session database, as of its final push):
-≈10.0M input / ≈129K output / ≈302K reasoning / ≈58.9M cache-read. The sandworm-rework session
-(2026-12-11): ≈463K input / ≈37K output / ≈70K reasoning / ≈8.4M cache-read.
+≈10.0M input / ≈129K output / ≈302K reasoning / ≈58.9M cache-read. The post-ship session that
+carried the sandworm rework and the rock rework (2026-12-11): ≈3.0M input / ≈120K output /
+≈188K reasoning / ≈40.2M cache-read, plus ≈119K / ≈9K / ≈6K / ≈0.9M for the rock-rework
+reconnaissance subagent.
 
 ## Commands
 

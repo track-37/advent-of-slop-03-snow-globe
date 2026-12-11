@@ -461,3 +461,52 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   frightening"). Note for future pixel-diff attempts: the light grading EASES toward the phase
   target after `setPhase`, so two frames 1.5 s apart differ by ~5.2k px scene-wide with no worm at
   all (noise floor == worm diff); altitude measurements + screenshots are the reliable proof here.
+
+- **Round 7c — the rocks become rock (2026-12-11; user report after round 7b, orchestrator).**
+  User report with screenshots: "the rocks are just differently textured dunes … they should be real
+  cliffs, boulders, with rough stone as you get closer. Also procedurally generated." Root cause:
+  `relax()` capped every slope at tan(42°), so the heightfield *mathematically could not* hold a
+  cliff — the ridged-multifractal rock only made lumpy dunes with a grey-brown tint. Research:
+  Villeneuve's Arrakis rock is Wadi Rum (Jordan) — rectangular mountain blocks with near-vertical
+  stratified walls, flat cap-rock tops, vertical joint cuts, honeycomb/tafoni weathering, talus
+  aprons of angular debris at the feet, red-brown case-hardened faces between paler beds (UNESCO /
+  Migoń & Goudie geomorphology; production-design interviews). Decisions with the user: cliffs are
+  solid walls and the cave network is the way through; one rework serves both views.
+  - **Massif synthesis** (`src/terrain.ts`): four seeded massifs (WORLD_SEED, H/r capped at 0.85),
+    p-norm-warped rectangular footprints, stepped radial bed profiles (cap top, four bench/riser
+    pairs, skirt), joint grooves, cap spires, talus aprons, over a base of broken rock; two seeded
+    wadi chutes per massif cut the profile back to a walkable ramp (the corridors that split Wadi
+    Rum's blocks, and the reason a cave exit on a bench is never a trap). ROCK_TAN → tan(70°).
+  - **The flood bug**: slope-limited diffusion equalises a whole flank to its limit slope — a
+    riser's excess flows into the below-limit bench cells and pushes them to the limit too, so 36
+    relax passes melted the steps into a uniform tan(68°) ramp (measured by node-side replica of
+    `relax()` on the pre-relax profile). Fix: per-massif bed run fractions sized so every bed stays
+    under the relax limit by construction (benches ≈17°, risers ≈67°, skirt ≈62°); diffusion never
+    fires inside the rock. Traverses now show alternating −2.2 risers and ~0 benches in the final
+    field.
+  - **Boulders** (`src/rocks.ts`, new): ~500 angular debris — deformed low-poly spheres exploded to
+    flat-shaded facets — on talus rings, benches and sand margins; one Uint16 mesh, one draw call;
+    WORLD_SEED-seeded; `replant()` re-seats them after a storm reseed; spatial-hash radial push-out
+    in `player.update`/`teleport` so stone is solid but never a trap; mouths stay clear.
+  - **Close-up stone** (`src/gl/materials.ts`): the project's first fragment-shader texture — no
+    images: highp-guarded value noise, broad weathering + a fine ≈1.5 m octave minus thresholded
+    pits, as bump-perturbed normals + albedo mottle + pit darkening + bedding-plane partings;
+    per-vertex `aRock` weight (mask × steepness) gates it; view-distance fade (full <50 m, gone
+    >150 m) keeps the globe view and far dunes clean. Boulder chunks carry aRock = 1.
+  - **Cave mouths**: detection scanned each passage for its *minimum* clearance, so one poke-through
+    elsewhere on the spline (chutes dip the surface under buried tubes) rejected the whole passage —
+    boot left one mouth instead of two. Now scans for the sample closest to the design clearance,
+    plus a fallback that guarantees two mouths ≥25 m apart.
+  - **The buried trap**: walking off a tube end flips `inside()` false underground and the wall
+    backstop pinned the walker forever (seen in the walk-in trace on the new layout). Escape hatch:
+    a grounded walker >2.5 m under the surface outside a cave volume recovers to the surface.
+  - **The invisible-boulder bug**: the boulder index buffer wrote every triangle into boulder 0's
+    slot (`this.index[t]` instead of `[b·72+t]`), collapsing 11,784 triangles to a degenerate point
+    250 m away — draws succeeded (glError 0), vertices were correct, nothing showed. Found by
+    bisecting with a known-good sphere through the same mesh+program path. Also: makeSphere's
+    (a,c,b) winding is INWARD-seen-from-outside (its doc comment claims otherwise); boulder chunks
+    draw with culling off and outward flat normals.
+  - Verified headless: push-out stops the walker at r+0.35; reseed proof green with the replant
+    (rock + entrances 0.000 m delta, 8/8 dunes moved); worm suite green (chase breach at ~47 m,
+    max 20 m/s, rock loom, drift 0.00); walk-in trace; close-wall/bench/talus/margin screenshots;
+    zero console errors. Boot generation 310-350 ms (budget 500 ms).
