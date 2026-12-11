@@ -277,3 +277,23 @@ Rendering: **hand-rolled WebGL** (decided 2026-12-10), one scene, two cameras, z
   Notes for round 4: residual rock slope spikes reach 48° (walkable cap is 45-50° — allow ~50° or
   add passes); `heightAt()` now reads the carved surface; storm re-snap decisions will need
   pre-carve heights.
+
+- **Round 4 — desktop FPS controller (2026-12-11; built by subagent, reviewed by orchestrator).**
+  `src/player.ts`: DOM-free controller — yaw-only WASD/arrows at 2.5 m/s with a 0.15 s accel ramp
+  (no sprint) and a `setStick()` hook for round 5; jump √(2·9.8·0.5), gravity 9.8, air control ×0.3;
+  ground = heightfield except inside cave volumes where `caves.floorAt` takes over (cave step limit
+  1.5 m vs terrain 0.5 m — `floorAt` has ~1 m dominance discontinuities between overlapping volumes);
+  50° slope cap with contour sliding, wall backstop and per-substep displacement clamp; dish clamp
+  r ≤ 548 m; airborne recovery net (ground far above the feet = inside the rock mass); reckless
+  timer (speed-based, 1 s grace, 10 s → silent `onReckless` stub for round 7); `reset`/`teleport`.
+  `src/main.ts`: pointer lock on inside-canvas click (globe clicks never lock), locked mouse-look,
+  key routing with blur-clear, inside camera rides the player, and the house-approved
+  `window.arrakis` debug handle (mode/pos/yaw/pitch/recklessSeconds/teleport) kept for later
+  rounds' headless tests.
+  Orchestrator verification: independent headless play-test — lock engages, 4.82 m in 2 s of W,
+  jump apex +0.46 m, reckless 14.1 s → 0 after 2 s idle, zero console errors.
+  Known defect, fix pending (round 4b): on-foot cave exit is impossible — the tube floor sits
+  3.8-6.9 m below the crater floor and `inside()` stays true across the crater column, so walking
+  out meets a blocked step-up; X/Esc is the only exit. Planned fix: a continuous walkable ramp —
+  cave floor ramps from tube floor up to crater level near each mouth, plus a terrain ramp wedge
+  inside the crater from crater floor to the rim (~15-30° both legs) — so entry AND exit are on foot.

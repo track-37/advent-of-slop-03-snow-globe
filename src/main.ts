@@ -5,7 +5,10 @@
  * half grows rocky hills (`terrain.ts` mask + ridged relief) with a seeded
  * cave system underneath (`src/caves.ts`); entrance craters are carved into
  * the heightfield and the cave meshes draw in the inside view whenever the
- * eye is near them. Player movement, worm and storm arrive in later rounds.
+ * eye is near them. Round 4: the desktop first-person controller
+ * (`src/player.ts`) — pointer lock, WASD at 2.5 m/s, jump/gravity, slope
+ * limits, cave-aware ground and the reckless-walk timer; the inside camera
+ * rides the player, and `window.arrakis` exposes the debug handle.
  */
 
 import './style.css';
@@ -14,6 +17,7 @@ import { createCaveProgram, createGlassProgram, createSurfaceProgram, createTerr
 import { add, identity, lookAt, normalize, perspective, type Mat4, type Vec3 } from './gl/math';
 import { buildCaveMesh, generateCaves, type CaveSystem } from './caves';
 import { GlobeScene } from './globe';
+import { PlayerController } from './player';
 import { Starfield } from './sky';
 import { Terrain, DISH_RADIUS, GLOBE_RADIUS, rockMaskAt, spawnPoint } from './terrain';
 import { initUi, type Mode, type Ui } from './ui';
@@ -36,6 +40,21 @@ const START_PITCH = 0.55;
 const FOG_NEAR = 250;
 const FOG_FAR = 2200;
 
+/**
+ * Debug handle for headless tests and later rounds (house-approved, kept):
+ * `window.arrakis = { mode, pos(), yaw, pitch, recklessSeconds(), teleport }`.
+ * `teleport` places the player on the ground at (x, z) — the cave floor when
+ * that column is inside a cave volume, else the terrain surface.
+ */
+export interface ArrakisDebugHandle {
+  readonly mode: Mode;
+  readonly yaw: number;
+  readonly pitch: number;
+  pos(): [number, number, number];
+  recklessSeconds(): number;
+  teleport(x: number, z: number): void;
+}
+
 class App {
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: GL;
@@ -48,6 +67,8 @@ class App {
   private readonly caves: CaveSystem;
   private readonly caveMesh: Mesh;
   private readonly caveProgram: Program;
+  /** Round 4: the first-person walker (inside mode only). */
+  private readonly player: PlayerController;
   /** Chunk vertices are already in world space: identity model matrix. */
   private readonly terrainModel: Mat4 = identity();
 
@@ -55,8 +76,8 @@ class App {
   private fading = false;
   private time = 0;
 
-  // Globe camera: orbit around the globe. yaw/pitch are shared with the
-  // inside camera (drag-look); only the pitch clamp differs per mode.
+  // Globe camera: orbit around the globe, driven by drag-look. The inside
+  // camera rides the player's own yaw/pitch (round 4).
   private yaw = 0.6;
   private pitch = START_PITCH;
   private orbitDist = 3.0 * GLOBE_RADIUS;
@@ -64,6 +85,9 @@ class App {
   private dragging = false;
   private lastX = 0;
   private lastY = 0;
+  /** Pointer lock engaged on the canvas (inside mode only; explicit flag —
+   *  handlers never derive state from aria-pressed-style reads). */
+  private locked = false;
 
   private lastFrame = -1;
   private accumulator = 0;
@@ -100,6 +124,9 @@ class App {
     this.terrain.composeShading();
     this.terrain.mesh(gl);
     this.caveMesh = buildCaveMesh(gl, this.caves);
+    // Round 4: the walker reads the finished terrain + cave queries. The
+    // reckless hook stays unwired until round 7 (worm) — silent by design.
+    this.player = new PlayerController(this.terrain, this.caves);
     const bootMs = performance.now() - bootT0;
     console.info(
       `[terrain] dish generated in ${this.terrain.stats.genMs.toFixed(1)} ms ` +
@@ -134,6 +161,25 @@ class App {
     this.bindResize();
     this.resize();
 
+    // Debug handle (house-approved, kept): headless play-tests drive the
+    // walker through it, and the worm/storm rounds will reuse teleport().
+    const self = this;
+    const handle: ArrakisDebugHandle = {
+      get mode(): Mode {
+        return self.mode;
+      },
+      get yaw(): number {
+        return self.player.yaw;
+      },
+      get pitch(): number {
+        return self.player.pitch;
+      },
+      pos: (): [number, number, number] => [...self.player.pos],
+      recklessSeconds: (): number => self.player.recklessSeconds(),
+      teleport: (x: number, z: number): void => self.player.teleport(x, z),
+    };
+    (window as unknown as { arrakis?: ArrakisDebugHandle }).arrakis = handle;
+
     requestAnimationFrame(this.frame);
   }
 
@@ -142,17 +188,20 @@ class App {
   private switchMode(next: Mode): void {
     if (this.fading || next === this.mode) return;
     this.fading = true;
+    // Leaving the inside view: give the pointer back (the browser fired the
+    // lock release for Esc; this covers the X button / programmatic exit).
+    if (next === 'globe' && document.pointerLockElement === this.canvas) {
+      document.exitPointerLock();
+    }
     this.ui.fade(true);
     window.setTimeout(() => {
       this.mode = next;
       this.ui.setMode(next);
-      // Re-frame per mode: the globe wants to look down into the dish, the
-      // inside camera wants a near-horizontal view with the horizon in frame.
-      this.pitch = next === 'inside' ? 0.12 : START_PITCH;
       if (next === 'inside') {
-        // PLAN §3: the spawn faces the rocky hills, so the caves are ahead.
-        this.yaw = Math.PI / 2;
-        this.ui.toast('Dunes at the angle of repose; rocky hills with cave mouths ahead. Walking arrives in round 4.');
+        // PLAN §3: spawn in the desert facing the rocky hills, so the caves
+        // are reachable on foot.
+        this.player.reset();
+        this.ui.toast('Click the canvas to look around — WASD to walk, Space to jump, Esc to step back out.');
       }
       this.ui.fade(false);
       this.fading = false;
@@ -178,6 +227,10 @@ class App {
     this.time += dt;
     if (this.mode === 'globe' && !this.dragging) {
       this.yaw += 0.045 * dt;
+    }
+    if (this.mode === 'inside') {
+      // Fixed 120 Hz substeps: the walker integrates at the same rate.
+      this.player.update(dt);
     }
   }
 
@@ -205,11 +258,16 @@ class App {
   }
 
   private insideCamera(): { view: Mat4; eye: Vec3 } {
-    // Eye stands on the dunes at the spawn point (desert side, PLAN §3).
-    const [sx, sz] = spawnPoint();
-    const eye: Vec3 = [sx, this.terrain.heightAt(sx, sz) + EYE_HEIGHT, sz];
-    const cp = Math.cos(this.pitch);
-    const forward: Vec3 = [Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp];
+    // The eye rides the player (round 4): feet position + eye height, yaw
+    // and pitch straight from the controller. Spawn faces the hills (+x).
+    const p = this.player.pos;
+    const eye: Vec3 = [p[0], p[1] + EYE_HEIGHT, p[2]];
+    const cp = Math.cos(this.player.pitch);
+    const forward: Vec3 = [
+      Math.sin(this.player.yaw) * cp,
+      Math.sin(this.player.pitch),
+      -Math.cos(this.player.yaw) * cp,
+    ];
     return { view: lookAt(eye, add(eye, forward), [0, 1, 0]), eye };
   }
 
@@ -300,9 +358,21 @@ class App {
     canvas.addEventListener('pointercancel', this.onPointerUp);
     canvas.addEventListener('wheel', this.onWheel, { passive: false });
     window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    // Window blur drops held keys — no stuck-W after an alt-tab.
+    window.addEventListener('blur', this.onBlur);
+    // Locked mouse-look lives on the document: while locked, the canvas gets
+    // the events but movementX/Y only make sense globally.
+    document.addEventListener('mousemove', this.onLockedMouseMove);
+    document.addEventListener('pointerlockchange', this.onPointerLockChange);
   }
 
   private onPointerDown = (e: PointerEvent): void => {
+    // Round 4: inside mode, a canvas click requests pointer lock (globe mode
+    // never locks — the orbit drag stays as it was).
+    if (this.mode === 'inside' && !this.locked) {
+      this.requestLock();
+    }
     this.dragging = true;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
@@ -313,15 +383,51 @@ class App {
     }
   };
 
+  private requestLock(): void {
+    try {
+      // Chrome returns a promise here; a rejection (e.g. the lock cooldown
+      // right after an Esc release) is non-fatal — drag-look still works.
+      const result = this.canvas.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (result !== undefined && result !== null && typeof result.catch === 'function') {
+        result.catch(() => {
+          // Lock unavailable this click; the user can click again.
+        });
+      }
+    } catch {
+      // Pointer lock unsupported: drag-look remains.
+    }
+  }
+
   private onPointerMove = (e: PointerEvent): void => {
+    // While locked, look is driven by movementX/Y on the document handler.
+    if (this.locked) return;
     if (!this.dragging) return;
     const dx = e.clientX - this.lastX;
     const dy = e.clientY - this.lastY;
     this.lastX = e.clientX;
     this.lastY = e.clientY;
+    if (this.mode === 'inside') {
+      this.player.look(dx, dy);
+      return;
+    }
     this.yaw += dx * 0.005;
-    const limit = this.mode === 'globe' ? 1.2 : 1.4;
-    this.pitch = Math.max(-limit, Math.min(limit, this.pitch - dy * 0.005));
+    this.pitch = Math.max(-1.2, Math.min(1.2, this.pitch - dy * 0.005));
+  };
+
+  private onLockedMouseMove = (e: MouseEvent): void => {
+    if (!this.locked) return;
+    this.player.look(e.movementX, e.movementY);
+  };
+
+  private onPointerLockChange = (): void => {
+    const locked = document.pointerLockElement === this.canvas;
+    // The browser released the lock while inside (Esc): back to the globe
+    // view, matching the Esc key handler. Guarded against the lock we drop
+    // ourselves when switching modes (fading) and against re-entry.
+    if (this.locked && !locked && this.mode === 'inside' && !this.fading) {
+      this.switchMode('globe');
+    }
+    this.locked = locked;
   };
 
   private onPointerUp = (e: PointerEvent): void => {
@@ -341,7 +447,32 @@ class App {
   };
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (e.key === 'Escape' && this.mode === 'inside') this.switchMode('globe');
+    // Esc back to the globe (kept from round 1: the browser releases the
+    // pointer lock on Esc too, and the lock-change handler covers the case
+    // where the keydown itself is swallowed).
+    if (e.key === 'Escape' && this.mode === 'inside') {
+      this.switchMode('globe');
+      return;
+    }
+    if (this.mode !== 'inside') return;
+    if (e.key === ' ') {
+      // Space = jump; keep the page from scrolling / re-focusing the button.
+      e.preventDefault();
+      this.player.jump();
+      return;
+    }
+    if (e.key.startsWith('Arrow')) {
+      e.preventDefault();
+    }
+    this.player.keyDown(e.key);
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.player.keyUp(e.key);
+  };
+
+  private onBlur = (): void => {
+    this.player.clearKeys();
   };
 
   // --- resize -------------------------------------------------------------------
